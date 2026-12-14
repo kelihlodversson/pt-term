@@ -63,12 +63,32 @@ written to the PTY. Queue overflow fails the session and preserves bytes
 already queued. Grid size is capped at 200 rows, 256 columns and 32,768 cells.
 The model exposes screen cells, cursor, palette and completed titles, and
 forwards damage, moves, bell, resize, terminal properties and scrollback hooks.
-The application will supply scrollback storage, PTY I/O and rendering.
+The application will supply scrollback storage and rendering.
 
 `make test` covers split text and control input, Unicode widths and combining
 marks, colors, alternate screen, resize, scrollback callbacks, generated
 replies and bounded output. The ARM QEMU smoke test also exercises a live
 parser and cursor-position reply in the shipped `PTTERM.PRG`.
+
+## PTY sessions
+
+`make test` exercises the Unix98 session backend on Linux and macOS. It
+launches the requested program with a controlling terminal, foreground
+process group, working directory and environment. The backend exposes
+nonblocking poll interests and keeps child output buffered when the terminal
+needs to drain replies. The caller collects child exit separately from
+terminal EOF, so it can render final output after the child exits. TERM
+defaults to `dumb` until pt/Term ships its terminfo entry.
+
+The host tests cover simultaneous sessions, canonical and raw input,
+SIGWINCH, Ctrl-C and Ctrl-Z, launch failures, hangup, final output, and a
+descriptor above 32767 on Linux when the host limit permits it.
+
+`PTTERM.PRG` currently runs the GEM and terminal-model probe. Native PTY
+sessions depend on [pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178)
+for controlling terminals and job control. They also need the public pt/libc
+PTY allocation and child lifecycle interfaces. The native SDK build leaves
+the host POSIX backend out until those interfaces are available.
 
 ### Run
 

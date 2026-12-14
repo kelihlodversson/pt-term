@@ -51,6 +51,7 @@ RESOURCE := build/resources/PTTERM.RSC
 NATIVE_PROGRAM := build/$(TARGET)/PTTERM.PRG
 HOST_PROGRAM := build/host/pt-term
 HOST_TEST := build/host/test-terminal
+HOST_PTY_TEST := build/host/test-pty
 STAGE := dist/$(TARGET)
 
 .PHONY: all check test stage clean
@@ -94,15 +95,21 @@ $(HOST_TEST): tests/terminal.c src/terminal.c src/terminal.h $(VTERM_HOST) Makef
 	$(HOST_CC) $(HOST_CFLAGS) $(WARNINGS) $(VTERM_HEADERS) -Isrc -o "$@" \
 	    tests/terminal.c src/terminal.c $(VTERM_HOST)
 
+$(HOST_PTY_TEST): tests/pty.c src/pty.c src/pty.h src/terminal.c src/terminal.h $(VTERM_HOST) Makefile
+	mkdir -p "$(@D)"
+	$(HOST_CC) $(HOST_CFLAGS) $(WARNINGS) $(VTERM_HEADERS) -Isrc -o "$@" \
+	    tests/pty.c src/pty.c src/terminal.c $(VTERM_HOST)
+
 check: $(NATIVE_PROGRAM)
 	$(TARGET_CC) $(ABI_$(TARGET)) $(WARNINGS) $(GEM_HEADERS) -fsyntax-only tests/gem-headers.c
 	$(TARGET_CC) $(ABI_$(TARGET)) $(WARNINGS) $(GEM_HEADERS) -DVDI_HEADER_FIRST \
 	    -fsyntax-only tests/gem-headers.c
 	sh tests/check-elf.sh "$(TARGET)" "$(TARGET_READELF)" "$(NATIVE_PROGRAM)" "$(INTERPRETER)"
 
-test: $(HOST_PROGRAM) $(HOST_TEST)
+test: $(HOST_PROGRAM) $(HOST_TEST) $(HOST_PTY_TEST)
 	output=$$("$(HOST_PROGRAM)") && test "$$output" = 'pt/Term SDK build probe'
 	"$(HOST_TEST)"
+	"$(HOST_PTY_TEST)"
 
 stage: $(STAGE)/PTTERM.PRG $(STAGE)/PTTERM.RSC $(STAGE)/LICENSE $(STAGE)/VTERM.LIC
 

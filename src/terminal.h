@@ -18,6 +18,9 @@ void terminal_destroy(Terminal *terminal);
  * An allocation failure or output queue overflow ends the session. */
 bool terminal_resize(Terminal *terminal, int rows, int cols);
 bool terminal_feed(Terminal *terminal, const char *bytes, size_t length);
+/* Consume a prefix while there is room for replies. A zero-byte success
+ * means the caller must drain the output queue before retrying. */
+bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, size_t *consumed);
 bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers);
 bool terminal_unichar(Terminal *terminal, uint32_t codepoint, VTermModifier modifiers);
 

@@ -14,6 +14,7 @@ enum {
     MAX_ENGINE_BYTES = 8 * 1024 * 1024,
     FEED_CHUNK = 4096,
     OUTPUT_CAPACITY = 4096,
+    REPLY_RESERVE = 512,
     TITLE_CAPACITY = 256
 };
 
@@ -236,7 +237,8 @@ Terminal *terminal_create(int rows, int cols, const VTermScreenCallbacks *callba
     }
 
     terminal->vterm = vterm_build(&(const struct VTermBuilder){
-        .rows = rows, .cols = cols, .allocator = &allocator, .allocdata = terminal
+        .rows = rows, .cols = cols, .allocator = &allocator, .allocdata = terminal,
+        .tmpbuffer_len = REPLY_RESERVE
     });
     vterm_set_utf8(terminal->vterm, true);
     vterm_output_set_callback(terminal->vterm, enqueue_output, terminal);
@@ -289,8 +291,10 @@ bool terminal_resize(Terminal *terminal, int rows, int cols)
     return true;
 }
 
-bool terminal_feed(Terminal *terminal, const char *bytes, size_t length)
+static bool feed_bytes(Terminal *terminal, const char *bytes, size_t length,
+                       size_t *consumed, bool preserve_output)
 {
+    *consumed = 0;
     if (!terminal->vterm || terminal->output_overflow)
         return false;
     if (!length)
@@ -300,15 +304,35 @@ bool terminal_feed(Terminal *terminal, const char *bytes, size_t length)
         return false;
     }
 
-    while (length && !terminal->output_overflow) {
-        size_t chunk = length < FEED_CHUNK ? length : FEED_CHUNK;
+    while (*consumed < length && !terminal->output_overflow) {
+        size_t remaining = length - *consumed;
+        size_t chunk = remaining < FEED_CHUNK ? remaining : FEED_CHUNK;
 
-        vterm_input_write(terminal->vterm, bytes, chunk);
-        bytes += chunk;
-        length -= chunk;
+        if (preserve_output) {
+            /* The enabled libvterm handlers emit at most one formatted
+             * reply per consumed byte. The format buffer caps its length. */
+            size_t budget = (OUTPUT_CAPACITY - terminal->output_length) / REPLY_RESERVE;
+
+            if (!budget)
+                break;
+            if (chunk > budget)
+                chunk = budget;
+        }
+        *consumed += vterm_input_write(terminal->vterm, bytes + *consumed, chunk);
     }
     vterm_screen_flush_damage(terminal->screen);
     return !terminal->output_overflow;
+}
+
+bool terminal_feed(Terminal *terminal, const char *bytes, size_t length)
+{
+    size_t consumed;
+    return feed_bytes(terminal, bytes, length, &consumed, false);
+}
+
+bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, size_t *consumed)
+{
+    return feed_bytes(terminal, bytes, length, consumed, true);
 }
 
 bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers)
