@@ -34,6 +34,7 @@ WARNINGS := -std=c11 -Wall -Wextra -Wpedantic -Werror
 
 SOURCES := src/main.c
 GEM_LIB := $(GEM_SDK)/lib
+GEM_HEADERS := -isystem "$(GEM_SDK)/include"
 GEM_CRT := $(GEM_LIB)/elfcrt0.o
 GEM_INPUTS := $(GEM_CRT) $(addprefix $(GEM_LIB)/,libaes.so libvdi.so libc.so) \
               $(wildcard $(GEM_SDK)/include/*.h)
@@ -48,7 +49,7 @@ all: $(NATIVE_PROGRAM)
 $(NATIVE_PROGRAM): $(SOURCES) $(GEM_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	$(TARGET_CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(ABI_$(TARGET)) \
-	    -isystem "$(GEM_SDK)/include" -fPIC -DPTTERM_NATIVE_GEM \
+	    $(GEM_HEADERS) -fPIC -DPTTERM_NATIVE_GEM \
 	    $(LDFLAGS) $(ELF_$(TARGET)) -nostdlib -no-pie \
 	    -Wl,--hash-style=sysv,-z,now,-e,_start,-z,noexecstack,--dynamic-linker,$(INTERPRETER) \
 	    -L"$(GEM_LIB)" -Wl,-rpath-link,"$(GEM_LIB)" \
@@ -67,6 +68,9 @@ $(HOST_PROGRAM): $(SOURCES) Makefile
 	$(HOST_CC) $(HOST_CFLAGS) $(WARNINGS) -o "$@" $(SOURCES)
 
 check: $(NATIVE_PROGRAM)
+	$(TARGET_CC) $(ABI_$(TARGET)) $(WARNINGS) $(GEM_HEADERS) -fsyntax-only tests/gem-headers.c
+	$(TARGET_CC) $(ABI_$(TARGET)) $(WARNINGS) $(GEM_HEADERS) -DVDI_HEADER_FIRST \
+	    -fsyntax-only tests/gem-headers.c
 	sh tests/check-elf.sh "$(TARGET)" "$(TARGET_READELF)" "$(NATIVE_PROGRAM)" "$(INTERPRETER)"
 
 test: $(HOST_PROGRAM)

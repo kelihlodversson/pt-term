@@ -27,6 +27,19 @@ crt="$ptos/obj/pt-libc-build/./objs/elfcrt0.o"
 "${MAKE:-make}" -C "$ptos" "${config}_defconfig"
 "${MAKE:-make}" -C "$ptos" "-j${JOBS:-2}" "${runtime_targets[@]}" "$crt"
 
+# Use GEMlib's VDI block alongside the native AES declarations. The full
+# classic mt_gem.h also declares a different AES API and types.
+if ! vdi_abi=$(awk '
+    /^#define VDI_CNTRLMAX[[:space:]]/ { copying = 1 }
+    copying { print }
+    copying && /^} VDIPB;$/ { have_block = 1 }
+    have_block && /^void vdi[[:space:]]*\(VDIPB \*pb\);$/ { done = 1; exit }
+    END { if (!done) exit 1 }
+' "$ptos/lib/gemlib/mt_gem.h"); then
+    echo 'Could not extract the public VDI parameter block from GEMlib.' >&2
+    exit 1
+fi
+
 # Keep the platform development files in the SDK prefix, outside dist/.
 headers=(
     libaes.h aesglobal.h obdefs.h rsdefs.h gemmenu.h fpoll_abi.h
@@ -37,7 +50,29 @@ install -d "$prefix/include" "$prefix/lib"
 for header in "${headers[@]}"; do
     install -m 644 "$ptos/include/$header" "$prefix/include/"
 done
-install -m 644 "$ptos/lib/gemlib/mt_gem.h" "$ptos/lib/vdi/include/compiler.h" "$prefix/include/"
+{
+    cat <<'HEADER'
+/* Native AES and the VDI client ABI from pTOS GEMlib's mt_gem.h. */
+#ifndef PTOS_SDK_MT_GEM_H
+#define PTOS_SDK_MT_GEM_H
+
+#include <libaes.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+HEADER
+    printf '%s\n' "$vdi_abi"
+    cat <<'HEADER'
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
+HEADER
+} > "$prefix/include/mt_gem.h"
 install -m 644 "$crt" "$prefix/lib/"
 for library in "${libraries[@]}"; do
     link_name=$(printf '%s' "$library" | tr '[:upper:]' '[:lower:]')
