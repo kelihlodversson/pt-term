@@ -75,7 +75,7 @@ def main():
                 "-m", "128", "-kernel", kernel,
                 "-global", "virtio-mmio.force-legacy=false",
                 "-drive", f"if=none,id=hd0,format=raw,file={disk}",
-                "-device", "virtio-blk-device,drive=hd0",
+                "-device", "virtio-blk-device,drive=hd0", "-nic", "none",
                 "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
             ], args.log)
     except subprocess.CalledProcessError as error:
