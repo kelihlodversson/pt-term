@@ -7,6 +7,7 @@ export LC_ALL=C
 target=$1
 readelf=$2
 program=$3
+interpreter=$4
 
 case $target in
     m68k) machine=MC68000; order='big endian' ;;
@@ -29,8 +30,22 @@ if ! printf '%s\n' "$header" | awk -F ': *' -v machine="$machine" -v order="$ord
     exit 1
 fi
 
-if printf '%s\n' "$program_headers" | grep -Eq '^[[:space:]]*(INTERP|DYNAMIC)[[:space:]]'; then
-    printf 'Expected a static executable: %s\n' "$program" >&2
+if ! printf '%s\n' "$program_headers" | grep -Fq "[Requesting program interpreter: $interpreter]"; then
+    printf 'Expected the pTOS ELF interpreter %s\n%s\n' "$interpreter" "$program_headers" >&2
+    exit 1
+fi
+
+dynamic=$("$readelf" -dW "$program")
+needed=$(printf '%s\n' "$dynamic" | awk '/\(NEEDED\)/ { print $NF }')
+for library in libaes.so libvdi.so libc.so; do
+    if ! printf '%s\n' "$needed" | grep -Fxq "[$library]"; then
+        printf 'Missing shared dependency %s in %s\n' "$library" "$program" >&2
+        exit 1
+    fi
+done
+
+if printf '%s\n' "$dynamic" | grep -Eq '\((RPATH|RUNPATH)\)'; then
+    printf 'Unexpected library search path in %s\n' "$program" >&2
     exit 1
 fi
 

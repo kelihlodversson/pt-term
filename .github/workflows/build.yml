@@ -34,36 +34,43 @@ jobs:
         env:
           SDK_PACKAGE: ${{ matrix.package }}
         run: bash tools/install-ptos-toolchain.sh "$SDK_PACKAGE"
-      - name: Build, verify and stage native executable
+      - name: Check out the pinned pTOS graphics SDK source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: kelihlodversson/pTOS
+          ref: 50986683154e326ebe9b310011a2f18b7f1b61cb
+          path: build/ptos-sdk-source
+          persist-credentials: false
+      - name: Build and install the pTOS GEM development files
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-venv
+          git -C build/ptos-sdk-source submodule update --init --depth 1 lib/pt-libc lib/freetype lib/gemlib
+          python3 -m venv "$RUNNER_TEMP/ptos-kconfig"
+          "$RUNNER_TEMP/ptos-kconfig/bin/pip" install --disable-pip-version-check kconfiglib==14.1.0
+          export PATH="$RUNNER_TEMP/ptos-kconfig/bin:$PATH"
+          bash tools/build-gem-sdk.sh build/ptos-sdk-source "$TARGET" "build/sdk/$TARGET"
+          if [[ "$TARGET" == arm ]]; then
+            make -C build/ptos-sdk-source --jobs=2 virt-arm.elf
+          fi
+      - name: Build and stage the native program with its GEM resource
         env:
           TARGET: ${{ matrix.target }}
         run: make --jobs=2 check stage
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: pt-term-${{ matrix.target }}
-          path: dist/${{ matrix.target }}/
+          path: |
+            dist/${{ matrix.target }}/PTTERM.TOS
+            dist/${{ matrix.target }}/PTTERM.RSC
+            dist/${{ matrix.target }}/LICENSE
           if-no-files-found: error
-      - name: Check out the pTOS ARM guest source
-        if: matrix.target == 'arm'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: kelihlodversson/pTOS
-          ref: 50986683154e326ebe9b310011a2f18b7f1b61cb
-          path: build/ptos-guest
-          persist-credentials: false
-      - name: Build the pTOS ARM guest
+      - name: Run the staged program and resource in the pTOS ARM guest
         if: matrix.target == 'arm'
         run: |
-          sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools python3-venv
-          git -C build/ptos-guest submodule update --init --depth 1 lib/pt-libc
-          python3 -m venv "$RUNNER_TEMP/ptos-kconfig"
-          "$RUNNER_TEMP/ptos-kconfig/bin/pip" install --disable-pip-version-check kconfiglib==14.1.0
-          export PATH="$RUNNER_TEMP/ptos-kconfig/bin:$PATH"
-          make -C build/ptos-guest virt-arm-aspace_defconfig
-          make -C build/ptos-guest --jobs=2 virt-arm.elf
-      - name: Run pt/Term in the pTOS ARM guest
-        if: matrix.target == 'arm'
-        run: python3 tests/smoke-qemu.py build/ptos-guest dist/arm/PTTERM.TOS
+          sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools
+          python3 tests/smoke-qemu.py build/ptos-sdk-source dist/arm
       - name: Upload the QEMU console log
         if: always() && matrix.target == 'arm'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

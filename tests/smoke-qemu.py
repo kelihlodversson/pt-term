@@ -47,7 +47,7 @@ def check_console(command, log):
 def main():
     parser = argparse.ArgumentParser(description="Run the ARM build probe in a pTOS guest.")
     parser.add_argument("ptos", type=Path, help="pTOS checkout with virt-arm.elf built")
-    parser.add_argument("program", type=Path, help="ARM PTTERM.TOS from the native build")
+    parser.add_argument("package", type=Path, help="staged ARM pt/Term package")
     parser.add_argument("--log", type=Path, default=Path("build/qemu/serial.log"))
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -62,9 +62,13 @@ def main():
             auto = disk.parent / "AUTO"
             auto.mkdir()
             # pTOS launches .PRG entries in AUTO and identifies ELF by its header.
-            shutil.copyfile(args.program, auto / "PTTERM.PRG")
+            shutil.copyfile(args.package / "PTTERM.TOS", auto / "PTTERM.PRG")
+            shutil.copyfile(args.package / "PTTERM.RSC", auto / "PTTERM.RSC")
+            # Install the platform runtime on the guest disk, outside the app package.
+            gems = disk.parent / "GEMSYS"
+            shutil.copytree(args.ptos / "obj/ldso/runtime/GEMSYS", gems)
             subprocess.run(
-                ["sh", args.ptos / "tools/mkhdisk.sh", disk, "8388608", auto],
+                ["sh", args.ptos / "tools/mkhdisk.sh", disk, "33554432", auto, gems],
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -75,7 +79,8 @@ def main():
                 "-m", "128", "-kernel", kernel,
                 "-global", "virtio-mmio.force-legacy=false",
                 "-drive", f"if=none,id=hd0,format=raw,file={disk}",
-                "-device", "virtio-blk-device,drive=hd0", "-nic", "none",
+                "-device", "virtio-blk-device,drive=hd0",
+                "-device", "virtio-gpu-device", "-nic", "none",
                 "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
             ], args.log)
     except subprocess.CalledProcessError as error:
