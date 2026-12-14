@@ -39,7 +39,7 @@ GEM_CRT := $(GEM_LIB)/elfcrt0.o
 GEM_INPUTS := $(GEM_CRT) $(addprefix $(GEM_LIB)/,libaes.so libvdi.so libc.so) \
               $(wildcard $(GEM_SDK)/include/*.h)
 RESOURCE := build/resources/PTTERM.RSC
-NATIVE_PROGRAM := build/$(TARGET)/PTTERM.TOS
+NATIVE_PROGRAM := build/$(TARGET)/PTTERM.PRG
 HOST_PROGRAM := build/host/pt-term
 STAGE := dist/$(TARGET)
 
@@ -76,9 +76,9 @@ check: $(NATIVE_PROGRAM)
 test: $(HOST_PROGRAM)
 	output=$$("$(HOST_PROGRAM)") && test "$$output" = 'pt/Term SDK build probe'
 
-stage: $(STAGE)/PTTERM.TOS $(STAGE)/PTTERM.RSC $(STAGE)/LICENSE
+stage: $(STAGE)/PTTERM.PRG $(STAGE)/PTTERM.RSC $(STAGE)/LICENSE
 
-$(STAGE)/PTTERM.TOS: $(NATIVE_PROGRAM)
+$(STAGE)/PTTERM.PRG: $(NATIVE_PROGRAM)
 	install -d "$(@D)"
 	install -m 755 "$<" "$@"
 

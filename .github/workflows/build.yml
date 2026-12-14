@@ -62,7 +62,7 @@ jobs:
         with:
           name: pt-term-${{ matrix.target }}
           path: |
-            dist/${{ matrix.target }}/PTTERM.TOS
+            dist/${{ matrix.target }}/PTTERM.PRG
             dist/${{ matrix.target }}/PTTERM.RSC
             dist/${{ matrix.target }}/LICENSE
           if-no-files-found: error

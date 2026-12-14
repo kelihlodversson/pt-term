@@ -43,7 +43,7 @@ make TARGET=arm check stage
 ```
 
 `check` verifies the ELF ABI, pTOS interpreter and shared dependencies.
-`stage` writes `PTTERM.TOS`, `PTTERM.RSC` and the GPLv3 license under
+`stage` writes `PTTERM.PRG`, `PTTERM.RSC` and the GPLv3 license under
 `dist/<target>/`. GitHub Actions uploads those three files for each target.
 The host test builds and runs the console probe without the target SDK.
 
@@ -51,9 +51,7 @@ The host test builds and runs the console probe without the target SDK.
 
 Copy the program and resource into the same directory on a pTOS volume.
 Use a graphical pTOS installation that provides libaes, libvdi and their
-runtime dependencies in the target-specific `GEMSYS/LIB` directory. Start
-`PTTERM.TOS` from the native console. A successful run prints
-`pt/Term SDK build probe`.
+runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM.PRG` from the GEM desktop.
 
 ## QEMU smoke test
 

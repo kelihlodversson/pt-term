@@ -62,7 +62,7 @@ def main():
             auto = disk.parent / "AUTO"
             auto.mkdir()
             # pTOS launches .PRG entries in AUTO and identifies ELF by its header.
-            shutil.copyfile(args.package / "PTTERM.TOS", auto / "PTTERM.PRG")
+            shutil.copy(args.package / "PTTERM.PRG", auto)
             shutil.copyfile(args.package / "PTTERM.RSC", auto / "PTTERM.RSC")
             # Install the platform runtime on the guest disk, outside the app package.
             gems = disk.parent / "GEMSYS"
