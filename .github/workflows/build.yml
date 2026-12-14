@@ -43,3 +43,31 @@ jobs:
           name: pt-term-${{ matrix.target }}
           path: dist/${{ matrix.target }}/
           if-no-files-found: error
+      - name: Check out the pTOS ARM guest source
+        if: matrix.target == 'arm'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: kelihlodversson/pTOS
+          ref: 50986683154e326ebe9b310011a2f18b7f1b61cb
+          path: build/ptos-guest
+          persist-credentials: false
+      - name: Build the pTOS ARM guest
+        if: matrix.target == 'arm'
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools python3-venv
+          git -C build/ptos-guest submodule update --init --depth 1 lib/pt-libc
+          python3 -m venv "$RUNNER_TEMP/ptos-kconfig"
+          "$RUNNER_TEMP/ptos-kconfig/bin/pip" install --disable-pip-version-check kconfiglib==14.1.0
+          export PATH="$RUNNER_TEMP/ptos-kconfig/bin:$PATH"
+          make -C build/ptos-guest virt-arm-aspace_defconfig
+          make -C build/ptos-guest --jobs=2 virt-arm.elf
+      - name: Run pt/Term in the pTOS ARM guest
+        if: matrix.target == 'arm'
+        run: python3 tests/smoke-qemu.py build/ptos-guest dist/arm/PTTERM.TOS
+      - name: Upload the QEMU console log
+        if: always() && matrix.target == 'arm'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pt-term-arm-qemu-log
+          path: build/qemu/serial.log
+          if-no-files-found: ignore

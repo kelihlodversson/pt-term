@@ -22,6 +22,7 @@ TARGET_READELF := $(CROSS_COMPILE)readelf
 WARNINGS := -std=c11 -Wall -Wextra -Wpedantic -Werror
 
 SOURCES := src/main.c
+NATIVE_START := src/start.S
 NATIVE_PROGRAM := build/$(TARGET)/PTTERM.TOS
 HOST_PROGRAM := build/host/pt-term
 STAGE := dist/$(TARGET)
@@ -29,10 +30,11 @@ STAGE := dist/$(TARGET)
 .PHONY: all check test stage clean
 all: $(NATIVE_PROGRAM)
 
-$(NATIVE_PROGRAM): $(SOURCES) Makefile
+$(NATIVE_PROGRAM): $(NATIVE_START) $(SOURCES) Makefile
 	mkdir -p "$(@D)"
 	$(TARGET_CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(ABI_$(TARGET)) \
-	    $(LDFLAGS) -static -o "$@" $(SOURCES) $(LDLIBS)
+	    $(LDFLAGS) -nostartfiles -static -no-pie -Wl,--emit-relocs,-e,_start,-z,noexecstack \
+	    -o "$@" $(NATIVE_START) $(SOURCES) $(LDLIBS)
 
 $(HOST_PROGRAM): $(SOURCES) Makefile
 	mkdir -p "$(@D)"

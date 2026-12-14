@@ -1,8 +1,8 @@
 # pt/Term
 
 pt/Term is a native AES terminal emulator in development for pTOS. The
-current executable is a console build probe that exercises the SDK startup
-objects and pt/libc by printing one line and returning a status.
+current executable is a console build probe that exercises pTOS's native ELF
+startup and the SDK's pt/libc by printing one line and returning a status.
 
 ## Build and stage
 
@@ -42,6 +42,29 @@ and uploads each architecture separately.
 
 To run the probe, copy the matching `PTTERM.TOS` to a pTOS volume and start it
 from the native console. A successful run prints `pt/Term SDK build probe`.
+
+## QEMU smoke test
+
+The ARM job also runs the staged program in a pTOS `virt-arm-aspace` guest.
+It boots a small FAT disk with the ARM binary in the `AUTO` folder, waits for
+the probe's line on the serial console, and uploads the console log.
+
+To repeat the test locally, use the pTOS revision recorded in
+[`build.yml`](.github/workflows/build.yml). With the ARM SDK, kconfiglib 14.1.0,
+QEMU for ARM, dosfstools and mtools installed, run the following from the
+pt/Term directory. Set `PTOS` to the path to your pTOS checkout.
+
+```sh
+git -C "$PTOS" submodule update --init lib/pt-libc
+make -C "$PTOS" virt-arm-aspace_defconfig
+make -C "$PTOS" -j2 virt-arm.elf
+make TARGET=arm check stage
+python3 tests/smoke-qemu.py "$PTOS" dist/arm/PTTERM.TOS
+```
+
+The smoke test writes `build/qemu/serial.log`. The Makefile links a small
+static ELF entry point because SDK 1.0.4 provides the libc entry routine in
+`libc.a` and defaults to the legacy startup object.
 
 ## Platform dependencies
 
