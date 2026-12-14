@@ -1,8 +1,8 @@
 # pt/Term
 
 pt/Term is a native AES terminal emulator in development for pTOS. The
-current build probe starts AES, queries the VDI display, loads its GEM dialog
-and prints a success line after releasing the resource and AES session.
+current build probe starts AES, queries VDI, loads its GEM dialog and
+exercises the terminal model and its reply queue.
 
 ## Build and stage
 
@@ -43,9 +43,32 @@ make TARGET=arm check stage
 ```
 
 `check` verifies the ELF ABI, pTOS interpreter and shared dependencies.
-`stage` writes `PTTERM.PRG`, `PTTERM.RSC` and the GPLv3 license under
-`dist/<target>/`. GitHub Actions uploads those three files for each target.
-The host test builds and runs the console probe without the target SDK.
+`stage` writes `PTTERM.PRG`, `PTTERM.RSC`, `LICENSE` and libvterm's MIT
+notice `VTERM.LIC` under `dist/<target>/`. GitHub Actions uploads those
+files for each target. The host tests run without the target SDK.
+
+## Terminal engine
+
+The build fetches the [upstream libvterm 0.3.3 source archive](https://www.leonerd.org.uk/code/libvterm/),
+verifies its SHA-256, and applies the bounds patch in `vendor/`. The patch
+limits parser arguments and combining cells and validates UTF-8 scalar values.
+The release archive includes the generated character tables. The same C sources
+are compiled directly for the host and for each pTOS ABI. Set
+`LIBVTERM_ARCHIVE` to an already downloaded archive for an offline build. The
+same checksum verification applies.
+
+Each terminal model owns its UTF-8 parser, state, screen and a 4 KiB outbound
+queue. Feed PTY bytes into the model, then peek and consume the bytes actually
+written to the PTY. Queue overflow fails the session and preserves bytes
+already queued. Grid size is capped at 200 rows, 256 columns and 32,768 cells.
+The model exposes screen cells, cursor, palette and completed titles, and
+forwards damage, moves, bell, resize, terminal properties and scrollback hooks.
+The application will supply scrollback storage, PTY I/O and rendering.
+
+`make test` covers split text and control input, Unicode widths and combining
+marks, colors, alternate screen, resize, scrollback callbacks, generated
+replies and bounded output. The ARM QEMU smoke test also exercises a live
+parser and cursor-position reply in the shipped `PTTERM.PRG`.
 
 ### Run
 

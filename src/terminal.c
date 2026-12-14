@@ -1,0 +1,376 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+
+#include "terminal.h"
+
+#include <setjmp.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+    MAX_ROWS = 200,
+    MAX_COLS = 256,
+    MAX_CELLS = 32768,
+    MAX_ENGINE_BYTES = 8 * 1024 * 1024,
+    FEED_CHUNK = 4096,
+    OUTPUT_CAPACITY = 4096,
+    TITLE_CAPACITY = 256
+};
+
+/* libvterm assumes its allocator succeeds, even midway through resize.
+ * Track every block so a failed allocation can discard the partial engine. */
+typedef union Allocation Allocation;
+union Allocation {
+    max_align_t alignment;
+    struct {
+        Allocation *next;
+        size_t size;
+    } block;
+};
+
+struct Terminal {
+    VTerm *vterm;
+    VTermState *state;
+    VTermScreen *screen;
+    VTermScreenCallbacks callbacks;
+    VTermScreenCallbacks screen_callbacks;
+    void *user;
+    Allocation *allocations;
+    size_t allocated;
+    jmp_buf allocation_error;
+    char output[OUTPUT_CAPACITY];
+    size_t output_start;
+    size_t output_length;
+    bool output_overflow;
+    char title[TITLE_CAPACITY];
+    char pending_title[TITLE_CAPACITY];
+    size_t title_length;
+    bool title_discarded;
+};
+
+static bool valid_size(int rows, int cols)
+{
+    return rows >= 1 && rows <= MAX_ROWS && cols >= 2 && cols <= MAX_COLS &&
+           rows * cols <= MAX_CELLS;
+}
+
+static void *allocate_block(size_t size, void *user)
+{
+    Terminal *terminal = user;
+    Allocation *allocation;
+
+    if (size > MAX_ENGINE_BYTES ||
+        size + sizeof(*allocation) > MAX_ENGINE_BYTES - terminal->allocated)
+        longjmp(terminal->allocation_error, 1);
+    allocation = calloc(1, sizeof(*allocation) + size);
+    if (!allocation)
+        longjmp(terminal->allocation_error, 1);
+
+    allocation->block.size = sizeof(*allocation) + size;
+    allocation->block.next = terminal->allocations;
+    terminal->allocations = allocation;
+    terminal->allocated += allocation->block.size;
+    return allocation + 1;
+}
+
+static void free_block(void *ptr, void *user)
+{
+    Terminal *terminal = user;
+    Allocation **link = &terminal->allocations;
+    Allocation *allocation;
+
+    if (!ptr)
+        return;
+
+    allocation = (Allocation *)ptr - 1;
+    while (*link != allocation)
+        link = &(*link)->block.next;
+    *link = allocation->block.next;
+    terminal->allocated -= allocation->block.size;
+    free(allocation);
+}
+
+static const VTermAllocatorFunctions allocator = {
+    .malloc = allocate_block,
+    .free = free_block
+};
+
+static void discard_engine(Terminal *terminal)
+{
+    while (terminal->allocations)
+        free_block(terminal->allocations + 1, terminal);
+    terminal->vterm = NULL;
+    terminal->state = NULL;
+    terminal->screen = NULL;
+}
+
+static void enqueue_output(const char *bytes, size_t length, void *user)
+{
+    Terminal *terminal = user;
+    size_t end = (terminal->output_start + terminal->output_length) % OUTPUT_CAPACITY;
+    size_t first = OUTPUT_CAPACITY - end;
+
+    if (terminal->output_overflow || length > OUTPUT_CAPACITY - terminal->output_length) {
+        terminal->output_overflow = true;
+        return;
+    }
+    if (first > length)
+        first = length;
+
+    memcpy(terminal->output + end, bytes, first);
+    memcpy(terminal->output, bytes + first, length - first);
+    terminal->output_length += length;
+}
+
+static int damage(VTermRect rect, void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.damage && terminal->callbacks.damage(rect, terminal->user);
+}
+
+static int move_rect(VTermRect dest, VTermRect src, void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.moverect &&
+           terminal->callbacks.moverect(dest, src, terminal->user);
+}
+
+static int move_cursor(VTermPos pos, VTermPos old, int visible, void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.movecursor &&
+           terminal->callbacks.movecursor(pos, old, visible, terminal->user);
+}
+
+static bool finish_title(Terminal *terminal, VTermStringFragment fragment)
+{
+    if (fragment.initial) {
+        terminal->title_length = 0;
+        terminal->title_discarded = false;
+    }
+
+    if (fragment.len >= TITLE_CAPACITY - terminal->title_length)
+        terminal->title_discarded = true;
+    if (!terminal->title_discarded && fragment.len) {
+        memcpy(terminal->pending_title + terminal->title_length, fragment.str, fragment.len);
+        terminal->title_length += fragment.len;
+    }
+
+    if (!fragment.final || terminal->title_discarded)
+        return false;
+
+    memcpy(terminal->title, terminal->pending_title, terminal->title_length);
+    terminal->title[terminal->title_length] = '\0';
+    return true;
+}
+
+static int set_property(VTermProp prop, VTermValue *value, void *user)
+{
+    Terminal *terminal = user;
+    VTermValue title;
+
+    if (prop == VTERM_PROP_TITLE) {
+        if (!finish_title(terminal, value->string))
+            return 1;
+
+        title.string = (VTermStringFragment){
+            .str = terminal->title, .len = terminal->title_length,
+            .initial = true, .final = true
+        };
+        value = &title;
+    }
+
+    if (terminal->callbacks.settermprop)
+        terminal->callbacks.settermprop(prop, value, terminal->user);
+    return 1;
+}
+
+static int bell(void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.bell && terminal->callbacks.bell(terminal->user);
+}
+
+static int resize(int rows, int cols, void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.resize && terminal->callbacks.resize(rows, cols, terminal->user);
+}
+
+static int push_line(int cols, const VTermScreenCell *cells, void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.sb_pushline &&
+           terminal->callbacks.sb_pushline(cols, cells, terminal->user);
+}
+
+static int pop_line(int cols, VTermScreenCell *cells, void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.sb_popline &&
+           terminal->callbacks.sb_popline(cols, cells, terminal->user);
+}
+
+static int clear_history(void *user)
+{
+    Terminal *terminal = user;
+    return terminal->callbacks.sb_clear && terminal->callbacks.sb_clear(terminal->user);
+}
+
+Terminal *terminal_create(int rows, int cols, const VTermScreenCallbacks *callbacks, void *user)
+{
+    Terminal *terminal;
+    VTermColor foreground, background;
+
+    if (!valid_size(rows, cols))
+        return NULL;
+
+    terminal = calloc(1, sizeof(*terminal));
+    if (!terminal)
+        return NULL;
+
+    if (setjmp(terminal->allocation_error)) {
+        discard_engine(terminal);
+        free(terminal);
+        return NULL;
+    }
+
+    terminal->vterm = vterm_build(&(const struct VTermBuilder){
+        .rows = rows, .cols = cols, .allocator = &allocator, .allocdata = terminal
+    });
+    vterm_set_utf8(terminal->vterm, true);
+    vterm_output_set_callback(terminal->vterm, enqueue_output, terminal);
+
+    terminal->state = vterm_obtain_state(terminal->vterm);
+    terminal->screen = vterm_obtain_screen(terminal->vterm);
+    vterm_color_rgb(&foreground, 208, 208, 208);
+    vterm_color_rgb(&background, 0, 0, 0);
+    vterm_state_set_default_colors(terminal->state, &foreground, &background);
+    vterm_screen_enable_altscreen(terminal->screen, true);
+    vterm_screen_reset(terminal->screen, true);
+    vterm_screen_set_damage_merge(terminal->screen, VTERM_DAMAGE_SCROLL);
+
+    /* A missing history hook should also avoid libvterm's line copy. */
+    if (callbacks)
+        terminal->callbacks = *callbacks;
+    terminal->user = user;
+    terminal->screen_callbacks = (VTermScreenCallbacks){
+        .damage = damage, .moverect = move_rect, .movecursor = move_cursor,
+        .settermprop = set_property, .bell = bell, .resize = resize,
+        .sb_pushline = terminal->callbacks.sb_pushline ? push_line : NULL,
+        .sb_popline = terminal->callbacks.sb_popline ? pop_line : NULL,
+        .sb_clear = terminal->callbacks.sb_clear ? clear_history : NULL,
+    };
+    vterm_screen_set_callbacks(terminal->screen, &terminal->screen_callbacks, terminal);
+    return terminal;
+}
+
+void terminal_destroy(Terminal *terminal)
+{
+    if (!terminal)
+        return;
+    if (terminal->vterm)
+        vterm_free(terminal->vterm);
+    discard_engine(terminal);
+    free(terminal);
+}
+
+bool terminal_resize(Terminal *terminal, int rows, int cols)
+{
+    if (!terminal->vterm || terminal->output_overflow || !valid_size(rows, cols))
+        return false;
+    if (setjmp(terminal->allocation_error)) {
+        discard_engine(terminal);
+        return false;
+    }
+
+    vterm_set_size(terminal->vterm, rows, cols);
+    vterm_screen_flush_damage(terminal->screen);
+    return true;
+}
+
+bool terminal_feed(Terminal *terminal, const char *bytes, size_t length)
+{
+    if (!terminal->vterm || terminal->output_overflow)
+        return false;
+    if (!length)
+        return true;
+    if (setjmp(terminal->allocation_error)) {
+        discard_engine(terminal);
+        return false;
+    }
+
+    while (length && !terminal->output_overflow) {
+        size_t chunk = length < FEED_CHUNK ? length : FEED_CHUNK;
+
+        vterm_input_write(terminal->vterm, bytes, chunk);
+        bytes += chunk;
+        length -= chunk;
+    }
+    vterm_screen_flush_damage(terminal->screen);
+    return !terminal->output_overflow;
+}
+
+bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers)
+{
+    if (!terminal->vterm || terminal->output_overflow || key <= VTERM_KEY_NONE || key >= VTERM_KEY_MAX)
+        return false;
+    vterm_keyboard_key(terminal->vterm, key, modifiers & VTERM_ALL_MODS_MASK);
+    return !terminal->output_overflow;
+}
+
+bool terminal_unichar(Terminal *terminal, uint32_t codepoint, VTermModifier modifiers)
+{
+    if (!terminal->vterm || terminal->output_overflow || codepoint > 0x10ffff ||
+        (codepoint >= 0xd800 && codepoint <= 0xdfff))
+        return false;
+    vterm_keyboard_unichar(terminal->vterm, codepoint, modifiers & VTERM_ALL_MODS_MASK);
+    return !terminal->output_overflow;
+}
+
+size_t terminal_output(const Terminal *terminal, const char **bytes)
+{
+    size_t first = OUTPUT_CAPACITY - terminal->output_start;
+    *bytes = terminal->output + terminal->output_start;
+    return first < terminal->output_length ? first : terminal->output_length;
+}
+
+void terminal_output_consume(Terminal *terminal, size_t length)
+{
+    if (length > terminal->output_length)
+        length = terminal->output_length;
+    terminal->output_start = (terminal->output_start + length) % OUTPUT_CAPACITY;
+    terminal->output_length -= length;
+}
+
+bool terminal_cell(const Terminal *terminal, VTermPos position, VTermScreenCell *cell)
+{
+    return terminal->screen && vterm_screen_get_cell(terminal->screen, position, cell);
+}
+
+VTermPos terminal_cursor(const Terminal *terminal)
+{
+    VTermPos position = {0, 0};
+    if (terminal->state)
+        vterm_state_get_cursorpos(terminal->state, &position);
+    return position;
+}
+
+const char *terminal_title(const Terminal *terminal)
+{
+    return terminal->title;
+}
+
+void terminal_color_rgb(const Terminal *terminal, VTermColor *color)
+{
+    if (terminal->state)
+        vterm_state_convert_color_to_rgb(terminal->state, color);
+}
+
+bool terminal_set_palette(Terminal *terminal, int index, VTermColor color)
+{
+    if (!terminal->state || index < 0 || index >= 16 || !VTERM_COLOR_IS_RGB(&color))
+        return false;
+    vterm_state_set_palette_color(terminal->state, index, &color);
+    return true;
+}

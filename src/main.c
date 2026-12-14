@@ -2,6 +2,9 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#include "terminal.h"
 
 #ifdef PTTERM_NATIVE_GEM
 #include <libaes.h>
@@ -34,6 +37,25 @@ static const char *check_gem(void)
 }
 #endif
 
+static bool check_terminal(void)
+{
+    static const char query[] = "A\x1b[6n";
+    static const char reply[] = "\x1b[1;2R";
+    Terminal *terminal = terminal_create(24, 80, NULL, NULL);
+    VTermScreenCell cell;
+    const char *output;
+    bool ok;
+
+    if (!terminal)
+        return false;
+    ok = terminal_feed(terminal, query, sizeof(query) - 1) &&
+         terminal_cell(terminal, (VTermPos){0, 0}, &cell) && cell.chars[0] == 'A' &&
+         terminal_output(terminal, &output) == sizeof(reply) - 1 &&
+         memcmp(output, reply, sizeof(reply) - 1) == 0;
+    terminal_destroy(terminal);
+    return ok;
+}
+
 int main(void)
 {
 #ifdef PTTERM_NATIVE_GEM
@@ -44,5 +66,9 @@ int main(void)
         return EXIT_FAILURE;
     }
 #endif
+    if (!check_terminal()) {
+        fputs("pt/Term: terminal engine check failed\n", stderr);
+        return EXIT_FAILURE;
+    }
     return puts("pt/Term SDK build probe") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -1,0 +1,294 @@
+--- a/src/vterm_internal.h
++++ b/src/vterm_internal.h
+@@ -192,6 +192,7 @@
+       CSI_LEADER,
+       CSI_ARGS,
+       CSI_INTERMED,
++      CSI_IGNORE,
+       DCS_COMMAND,
+       /* below here are the "string states" */
+       OSC_COMMAND,
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -1,5 +1,6 @@
+ #include "vterm_internal.h"
+
++#include <limits.h>
+ #include <stdio.h>
+ #include <string.h>
+
+@@ -100,6 +101,7 @@
+     case CSI_LEADER:
+     case CSI_ARGS:
+     case CSI_INTERMED:
++    case CSI_IGNORE:
+     case OSC_COMMAND:
+     case DCS_COMMAND:
+       break;
+@@ -118,6 +120,7 @@
+   case CSI_LEADER:
+   case CSI_ARGS:
+   case CSI_INTERMED:
++  case CSI_IGNORE:
+   case OSC_COMMAND:
+   case DCS_COMMAND:
+     string_start = NULL;
+@@ -142,7 +145,7 @@
+
+     if(c == 0x00 || c == 0x7f) { // NUL, DEL
+       if(IS_STRING_STATE()) {
+-        string_fragment(vt, string_start, bytes + pos - string_start, false);
++        string_fragment(vt, string_start, string_start ? bytes + pos - string_start : 0, false);
+         string_start = bytes + pos + 1;
+       }
+       if(vt->parser.emit_nul)
+@@ -172,7 +175,7 @@
+         continue; // All other C0s permitted in SOS
+
+       if(IS_STRING_STATE())
+-        string_fragment(vt, string_start, bytes + pos - string_start, false);
++        string_fragment(vt, string_start, string_start ? bytes + pos - string_start : 0, false);
+       do_control(vt, c);
+       if(IS_STRING_STATE())
+         string_start = bytes + pos + 1;
+@@ -180,7 +183,7 @@
+     }
+     // else fallthrough
+
+-    size_t string_len = bytes + pos - string_start;
++    size_t string_len = string_start ? bytes + pos - string_start : 0;
+
+     if(vt->parser.in_esc) {
+       // Hoist an ESC letter into a C1 if we're not in a string mode
+@@ -222,8 +225,13 @@
+       if(c >= '0' && c <= '9') {
+         if(vt->parser.v.csi.args[vt->parser.v.csi.argi] == CSI_ARG_MISSING)
+           vt->parser.v.csi.args[vt->parser.v.csi.argi] = 0;
+-        vt->parser.v.csi.args[vt->parser.v.csi.argi] *= 10;
+-        vt->parser.v.csi.args[vt->parser.v.csi.argi] += c - '0';
++        long *arg = &vt->parser.v.csi.args[vt->parser.v.csi.argi];
++        /* Leave headroom for grid arithmetic on 32-bit hosts. */
++        if(*arg > (65535 - (c - '0')) / 10) {
++          ENTER_STATE(CSI_IGNORE);
++          break;
++        }
++        *arg = *arg * 10 + c - '0';
+         break;
+       }
+       if(c == ':') {
+@@ -231,6 +239,10 @@
+         c = ';';
+       }
+       if(c == ';') {
++        if(vt->parser.v.csi.argi == CSI_ARGS_MAX - 1) {
++          ENTER_STATE(CSI_IGNORE);
++          break;
++        }
+         vt->parser.v.csi.argi++;
+         vt->parser.v.csi.args[vt->parser.v.csi.argi] = CSI_ARG_MISSING;
+         break;
+@@ -258,14 +270,21 @@
+       ENTER_NORMAL_STATE();
+       break;
+
++    case CSI_IGNORE:
++      if(c >= 0x40 && c <= 0x7e)
++        ENTER_NORMAL_STATE();
++      break;
++
+     case OSC_COMMAND:
+       /* Numerical value of command */
+       if(c >= '0' && c <= '9') {
+-        if(vt->parser.v.osc.command == -1)
+-          vt->parser.v.osc.command = 0;
++        int *command = &vt->parser.v.osc.command;
++        if(*command == -1)
++          *command = 0;
++        if(*command < 0 || *command > (INT_MAX - (c - '0')) / 10)
++          *command = -2; /* invalid command; consume until the string terminator */
+         else
+-          vt->parser.v.osc.command *= 10;
+-        vt->parser.v.osc.command += c - '0';
++          *command = *command * 10 + c - '0';
+         break;
+       }
+       if(c == ';') {
+@@ -377,7 +396,7 @@
+
+   if(string_start) {
+     size_t string_len = bytes + pos - string_start;
+-    if(vt->parser.in_esc)
++    if(vt->parser.in_esc && string_len)
+       string_len -= 1;
+     string_fragment(vt, string_start, string_len, false);
+   }
+--- a/src/state.c
++++ b/src/state.c
+@@ -82,7 +82,7 @@
+
+   state->bold_is_highbright = 0;
+
+-  state->combine_chars_size = 16;
++  state->combine_chars_size = VTERM_MAX_CHARS_PER_CELL + 1;
+   state->combine_chars = vterm_allocator_malloc(state->vt, state->combine_chars_size * sizeof(state->combine_chars[0]));
+
+   state->tabstops = vterm_allocator_malloc(state->vt, (state->cols + 7) / 8);
+@@ -169,19 +169,6 @@
+   }
+   else if(state->pos.row < state->rows-1)
+     state->pos.row++;
+-}
+-
+-static void grow_combine_buffer(VTermState *state)
+-{
+-  size_t    new_size = state->combine_chars_size * 2;
+-  uint32_t *new_chars = vterm_allocator_malloc(state->vt, new_size * sizeof(new_chars[0]));
+-
+-  memcpy(new_chars, state->combine_chars, state->combine_chars_size * sizeof(new_chars[0]));
+-
+-  vterm_allocator_free(state->vt, state->combine_chars);
+-
+-  state->combine_chars = new_chars;
+-  state->combine_chars_size = new_size;
+ }
+
+ static void set_col_tabstop(VTermState *state, int col)
+@@ -322,12 +309,10 @@
+
+       /* Add extra ones */
+       while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
+-        if(saved_i >= state->combine_chars_size)
+-          grow_combine_buffer(state);
+-        state->combine_chars[saved_i++] = codepoints[i++];
++        if(saved_i < VTERM_MAX_CHARS_PER_CELL)
++          state->combine_chars[saved_i++] = codepoints[i];
++        i++;
+       }
+-      if(saved_i >= state->combine_chars_size)
+-        grow_combine_buffer(state);
+       state->combine_chars[saved_i] = 0;
+
+ #ifdef DEBUG_GLYPH_COMBINE
+@@ -411,13 +396,8 @@
+       /* End of the buffer. Save the chars in case we have to combine with
+        * more on the next call */
+       int save_i;
+-      for(save_i = 0; chars[save_i]; save_i++) {
+-        if(save_i >= state->combine_chars_size)
+-          grow_combine_buffer(state);
++      for(save_i = 0; chars[save_i]; save_i++)
+         state->combine_chars[save_i] = chars[save_i];
+-      }
+-      if(save_i >= state->combine_chars_size)
+-        grow_combine_buffer(state);
+       state->combine_chars[save_i] = 0;
+       state->combine_width = width;
+       state->combine_pos = state->pos;
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -175,7 +175,7 @@
+   VTermScreen *screen = user;
+   ScreenCell *cell = getcell(screen, pos.row, pos.col);
+
+-  if(!cell)
++  if(!cell || info->width > screen->cols - pos.col)
+     return 0;
+
+   int i;
+--- a/src/vterm.c
++++ b/src/vterm.c
+@@ -157,10 +157,10 @@
+
+ INTERNAL void vterm_push_output_vsprintf(VTerm *vt, const char *format, va_list args)
+ {
+-  size_t len = vsnprintf(vt->tmpbuffer, vt->tmpbuffer_len,
+-      format, args);
+-
+-  vterm_push_output_bytes(vt, vt->tmpbuffer, len);
++  int len = vsnprintf(vt->tmpbuffer, vt->tmpbuffer_len, format, args);
++
++  if(len >= 0 && (size_t)len < vt->tmpbuffer_len)
++    vterm_push_output_bytes(vt, vt->tmpbuffer, (size_t)len);
+ }
+
+ INTERNAL void vterm_push_output_sprintf(VTerm *vt, const char *format, ...)
+--- a/src/encoding.c
++++ b/src/encoding.c
+@@ -46,8 +46,12 @@
+       return;
+
+     else if(c >= 0x20 && c < 0x7f) {
+-      if(data->bytes_remaining)
+-        cp[(*cpi)++] = UNICODE_INVALID;
++      if(data->bytes_remaining) {
++        cp[(*cpi)++] = UNICODE_INVALID;
++        data->bytes_remaining = 0;
++        if(*cpi == cplen)
++          return; /* leave this byte for the next decode call */
++      }
+
+       cp[(*cpi)++] = c;
+ #ifdef DEBUG_PRINT_UTF8
+@@ -84,15 +88,10 @@
+         case 4:
+           if(data->this_cp < 0x10000) data->this_cp = UNICODE_INVALID;
+           break;
+-        case 5:
+-          if(data->this_cp < 0x200000) data->this_cp = UNICODE_INVALID;
+-          break;
+-        case 6:
+-          if(data->this_cp < 0x4000000) data->this_cp = UNICODE_INVALID;
+-          break;
+         }
+         // Now look for plain invalid ones
+-        if((data->this_cp >= 0xD800 && data->this_cp <= 0xDFFF) ||
++        if(data->this_cp > 0x10FFFF ||
++           (data->this_cp >= 0xD800 && data->this_cp <= 0xDFFF) ||
+            data->this_cp == 0xFFFE ||
+            data->this_cp == 0xFFFF)
+           data->this_cp = UNICODE_INVALID;
+@@ -103,7 +102,7 @@
+       }
+     }
+
+-    else if(c >= 0xc0 && c < 0xe0) {
++    else if(c >= 0xc2 && c < 0xe0) {
+       if(data->bytes_remaining)
+         cp[(*cpi)++] = UNICODE_INVALID;
+
+@@ -121,7 +120,7 @@
+       data->bytes_remaining = 2;
+     }
+
+-    else if(c >= 0xf0 && c < 0xf8) {
++    else if(c >= 0xf0 && c <= 0xf4) {
+       if(data->bytes_remaining)
+         cp[(*cpi)++] = UNICODE_INVALID;
+
+@@ -130,25 +129,8 @@
+       data->bytes_remaining = 3;
+     }
+
+-    else if(c >= 0xf8 && c < 0xfc) {
+-      if(data->bytes_remaining)
+-        cp[(*cpi)++] = UNICODE_INVALID;
+-
+-      data->this_cp = c & 0x03;
+-      data->bytes_total = 5;
+-      data->bytes_remaining = 4;
+-    }
+-
+-    else if(c >= 0xfc && c < 0xfe) {
+-      if(data->bytes_remaining)
+-        cp[(*cpi)++] = UNICODE_INVALID;
+-
+-      data->this_cp = c & 0x01;
+-      data->bytes_total = 6;
+-      data->bytes_remaining = 5;
+-    }
+-
+     else {
++      data->bytes_remaining = 0;
+       cp[(*cpi)++] = UNICODE_INVALID;
+     }
+   }

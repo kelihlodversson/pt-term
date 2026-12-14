@@ -65,6 +65,7 @@ jobs:
             dist/${{ matrix.target }}/PTTERM.PRG
             dist/${{ matrix.target }}/PTTERM.RSC
             dist/${{ matrix.target }}/LICENSE
+            dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
       - name: Run the staged program and resource in the pTOS ARM guest
         if: matrix.target == 'arm'

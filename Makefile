@@ -32,7 +32,16 @@ TARGET_CC := $(CROSS_COMPILE)gcc
 TARGET_READELF := $(CROSS_COMPILE)readelf
 WARNINGS := -std=c11 -Wall -Wextra -Wpedantic -Werror
 
-SOURCES := src/main.c
+VTERM_VERSION := 0.3.3
+VTERM_SOURCE := build/deps/libvterm-$(VTERM_VERSION)
+VTERM_READY := $(VTERM_SOURCE)/.ready
+VTERM_NAMES := encoding keyboard mouse parser pen screen state unicode vterm
+VTERM_HOST := $(VTERM_NAMES:%=build/host/vterm/%.o)
+VTERM_NATIVE := $(VTERM_NAMES:%=build/$(TARGET)/vterm/%.o)
+VTERM_HEADERS := -I"$(VTERM_SOURCE)/include"
+VTERM_FLAGS := -std=c99 -O2 $(VTERM_HEADERS)
+
+SOURCES := src/main.c src/terminal.c
 GEM_LIB := $(GEM_SDK)/lib
 GEM_HEADERS := -isystem "$(GEM_SDK)/include"
 GEM_CRT := $(GEM_LIB)/elfcrt0.o
@@ -41,19 +50,32 @@ GEM_INPUTS := $(GEM_CRT) $(addprefix $(GEM_LIB)/,libaes.so libvdi.so libc.so) \
 RESOURCE := build/resources/PTTERM.RSC
 NATIVE_PROGRAM := build/$(TARGET)/PTTERM.PRG
 HOST_PROGRAM := build/host/pt-term
+HOST_TEST := build/host/test-terminal
 STAGE := dist/$(TARGET)
 
 .PHONY: all check test stage clean
 all: $(NATIVE_PROGRAM)
 
-$(NATIVE_PROGRAM): $(SOURCES) $(GEM_INPUTS) Makefile
+$(VTERM_READY): tools/fetch-libvterm.sh vendor/libvterm-bounds.patch Makefile
+	sh tools/fetch-libvterm.sh "$(VTERM_VERSION)" "$(VTERM_SOURCE)"
+
+build/$(TARGET)/vterm/%.o: $(VTERM_READY)
+	mkdir -p "$(@D)"
+	$(TARGET_CC) $(CPPFLAGS) $(CFLAGS) $(ABI_$(TARGET)) $(VTERM_FLAGS) -fPIC \
+	    -c "$(VTERM_SOURCE)/src/$*.c" -o "$@"
+
+build/host/vterm/%.o: $(VTERM_READY)
+	mkdir -p "$(@D)"
+	$(HOST_CC) $(HOST_CFLAGS) $(VTERM_FLAGS) -c "$(VTERM_SOURCE)/src/$*.c" -o "$@"
+
+$(NATIVE_PROGRAM): $(SOURCES) src/terminal.h $(VTERM_NATIVE) $(GEM_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	$(TARGET_CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(ABI_$(TARGET)) \
-	    $(GEM_HEADERS) -fPIC -DPTTERM_NATIVE_GEM \
+	    $(GEM_HEADERS) $(VTERM_HEADERS) -fPIC -DPTTERM_NATIVE_GEM \
 	    $(LDFLAGS) $(ELF_$(TARGET)) -nostdlib -no-pie \
 	    -Wl,--hash-style=sysv,-z,now,-e,_start,-z,noexecstack,--dynamic-linker,$(INTERPRETER) \
 	    -L"$(GEM_LIB)" -Wl,-rpath-link,"$(GEM_LIB)" \
-	    -o "$@" "$(GEM_CRT)" $(SOURCES) -laes -lvdi -lc -lgcc $(LDLIBS)
+	    -o "$@" "$(GEM_CRT)" $(SOURCES) $(VTERM_NATIVE) -laes -lvdi -lc -lgcc $(LDLIBS)
 
 $(GEM_CRT) $(GEM_LIB)/libaes.so $(GEM_LIB)/libvdi.so $(GEM_LIB)/libc.so:
 	@echo "Missing $@. Set GEM_SDK to an installed pTOS GEM development prefix." >&2
@@ -63,9 +85,14 @@ $(RESOURCE): resources/build-rsc.py
 	mkdir -p "$(@D)"
 	$(PYTHON) "$<" "$@"
 
-$(HOST_PROGRAM): $(SOURCES) Makefile
+$(HOST_PROGRAM): $(SOURCES) src/terminal.h $(VTERM_HOST) Makefile
 	mkdir -p "$(@D)"
-	$(HOST_CC) $(HOST_CFLAGS) $(WARNINGS) -o "$@" $(SOURCES)
+	$(HOST_CC) $(HOST_CFLAGS) $(WARNINGS) $(VTERM_HEADERS) -o "$@" $(SOURCES) $(VTERM_HOST)
+
+$(HOST_TEST): tests/terminal.c src/terminal.c src/terminal.h $(VTERM_HOST) Makefile
+	mkdir -p "$(@D)"
+	$(HOST_CC) $(HOST_CFLAGS) $(WARNINGS) $(VTERM_HEADERS) -Isrc -o "$@" \
+	    tests/terminal.c src/terminal.c $(VTERM_HOST)
 
 check: $(NATIVE_PROGRAM)
 	$(TARGET_CC) $(ABI_$(TARGET)) $(WARNINGS) $(GEM_HEADERS) -fsyntax-only tests/gem-headers.c
@@ -73,10 +100,11 @@ check: $(NATIVE_PROGRAM)
 	    -fsyntax-only tests/gem-headers.c
 	sh tests/check-elf.sh "$(TARGET)" "$(TARGET_READELF)" "$(NATIVE_PROGRAM)" "$(INTERPRETER)"
 
-test: $(HOST_PROGRAM)
+test: $(HOST_PROGRAM) $(HOST_TEST)
 	output=$$("$(HOST_PROGRAM)") && test "$$output" = 'pt/Term SDK build probe'
+	"$(HOST_TEST)"
 
-stage: $(STAGE)/PTTERM.PRG $(STAGE)/PTTERM.RSC $(STAGE)/LICENSE
+stage: $(STAGE)/PTTERM.PRG $(STAGE)/PTTERM.RSC $(STAGE)/LICENSE $(STAGE)/VTERM.LIC
 
 $(STAGE)/PTTERM.PRG: $(NATIVE_PROGRAM)
 	install -d "$(@D)"
@@ -89,6 +117,10 @@ $(STAGE)/PTTERM.RSC: $(RESOURCE)
 $(STAGE)/LICENSE: LICENSE
 	install -d "$(@D)"
 	install -m 644 "$<" "$@"
+
+$(STAGE)/VTERM.LIC: $(VTERM_READY)
+	install -d "$(@D)"
+	install -m 644 "$(VTERM_SOURCE)/LICENSE" "$@"
 
 clean:
 	rm -rf build dist
