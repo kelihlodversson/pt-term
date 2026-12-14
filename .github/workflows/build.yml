@@ -25,30 +25,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: m68k
-            package: m68k
-            sha256: 08bce63944cdeaf9926c45202276a599f6c4665fdb4411a322477621e65fee3e
-          - target: arm
-            package: arm
-            sha256: 35e4f1354234b2d80b63730e15d887045ff6fced824830f538031c751710d6e9
-          - target: x32
-            package: x86-64
-            sha256: 41f5f5a109301abea71144b9b02af85e82474767a57624a567775eda5d48f397
+          - {target: m68k, package: m68k}
+          - {target: arm, package: arm}
+          - {target: x32, package: x86-64}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install pTOS SDK 1.0.6
+      - name: Install the pinned pTOS SDK
         env:
-          SDK_VERSION: 1.0.6
           SDK_PACKAGE: ${{ matrix.package }}
-          SDK_SHA256: ${{ matrix.sha256 }}
-        run: |
-          cd "$RUNNER_TEMP"
-          package="ptos-sdk-${SDK_PACKAGE}_${SDK_VERSION}_amd64.deb"
-          curl --fail --silent --show-error --location --retry 3 \
-            --output "$package" \
-            "https://github.com/kelihlodversson/pTOS-toolchain/releases/download/v${SDK_VERSION}/$package"
-          printf '%s  %s\n' "$SDK_SHA256" "$package" | sha256sum --check
-          sudo apt-get install -y "./$package"
+        run: bash tools/install-ptos-toolchain.sh "$SDK_PACKAGE"
       - name: Build, verify and stage native executable
         env:
           TARGET: ${{ matrix.target }}

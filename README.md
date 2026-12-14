@@ -6,9 +6,20 @@ objects and pt/libc by printing one line and returning a status.
 
 ## Build and stage
 
-Install GNU Make and the [pTOS SDK 1.0.6](https://github.com/kelihlodversson/pTOS-toolchain/releases/tag/v1.0.6)
-for each target you build. Put the SDK commands on `PATH`, or set
-`CROSS_COMPILE` to an absolute tool prefix ending in a hyphen.
+CI builds on Ubuntu 24.04 amd64 with the same SDK release and package
+checksums as [pTOS CI](https://github.com/kelihlodversson/pTOS/blob/4eebafafa1ec929fd67daaecdbf13ea1a2fb64fb/tools/ptos-toolchain.sha256).
+The pin lives in [`tools/ptos-toolchain.sha256`](tools/ptos-toolchain.sha256).
+On Ubuntu 24.04 amd64 with GNU Make and curl installed, install the pinned SDK
+for your target. The x32 SDK uses the package suffix `x86-64`.
+
+```sh
+bash tools/install-ptos-toolchain.sh m68k
+bash tools/install-ptos-toolchain.sh arm
+bash tools/install-ptos-toolchain.sh x86-64
+```
+
+For an SDK installed separately, put its commands on `PATH` or set
+`CROSS_COMPILE` to the absolute tool prefix ending in a hyphen.
 
 | `TARGET` | SDK command prefix | Application ABI |
 | --- | --- | --- |

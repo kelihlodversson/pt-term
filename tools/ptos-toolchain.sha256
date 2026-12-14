@@ -1,0 +1,6 @@
+# release: 1.0.4
+# Ubuntu pin from pTOS tools/ptos-toolchain.sha256 at 4eebafafa1ec929fd67daaecdbf13ea1a2fb64fb.
+# Update the release and all three hashes together.
+96b80ca147cad7507a0d0efc7b784ec6da877fb9620fbf872301d4a01117adbd  ptos-sdk-m68k_1.0.4_amd64.deb
+d9ea66ffcd60a62a8475f946ff7857184c1bd1c2564c44ea29eb8f8f3d066caa  ptos-sdk-arm_1.0.4_amd64.deb
+dd4b1e724ce8afe02764f831f6421557ff88c90853d247b1eb9485ab64736113  ptos-sdk-x86-64_1.0.4_amd64.deb
