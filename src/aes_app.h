@@ -17,6 +17,7 @@ typedef struct {
     GRECT about_bounds;
     short id;
     short window;
+    short launch_peer;
     bool resource_loaded;
     bool menu_installed;
     bool window_open;

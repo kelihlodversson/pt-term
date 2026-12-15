@@ -63,6 +63,7 @@ jobs:
           name: pt-term-${{ matrix.target }}
           path: |
             dist/${{ matrix.target }}/PTTERM.PRG
+            dist/${{ matrix.target }}/PTCALL.APP
             dist/${{ matrix.target }}/PTTERM.RSC
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC

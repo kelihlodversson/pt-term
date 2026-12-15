@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <mint/mintbind.h>
+#include <mint/poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -350,8 +351,73 @@ static bool check_packaged_program(void)
     return true;
 }
 
-int main(void)
+static const char launch_probe_path[] = "C:\\PTTERM\\PROBE.TTP";
+enum { LAUNCH_PROBE_EXIT = 37 };
+
+static bool check_launch_stdio(int argc, char **argv)
 {
+    static const char position[] = "\x1b[1;1H";
+    static const char query[] = "\x1b[6n";
+    static const char reply[] = "\x1b[1;1R";
+    char bytes[sizeof(reply) - 1], directory[260];
+    const char *tag = getenv("PTTERM_PROBE");
+    POLLFD fd = {.fd = 0, .events = POLLIN};
+
+    VERIFY(argc == 3 && !strcmp(argv[0], launch_probe_path) &&
+           !strcmp(argv[1], "two words") && !*argv[2]);
+    VERIFY(tag && !strcmp(tag, "env") && Dgetpath(directory, 3) == 0 && !strcmp(directory, "\\AUTO"));
+    VERIFY(set_raw(0));
+    VERIFY(write(2, position, sizeof(position) - 1) == sizeof(position) - 1);
+    VERIFY(write(1, query, sizeof(query) - 1) == sizeof(query) - 1);
+    VERIFY(Fpoll_time64(&fd, 1, 2000) == 1 && (fd.revents & POLLIN));
+    VERIFY(read(0, bytes, sizeof(bytes)) == sizeof(bytes) && !memcmp(bytes, reply, sizeof(bytes)));
+    return true;
+}
+
+static bool check_packaged_launcher(void)
+{
+    AESGLOBAL aes = {0};
+    char helper[] = "C:\\PTTERM\\PTCALL.APP";
+    char program[] = "C:\\PTTERM\\PROBE.TTP";
+    SHELW launch = {.newcmd = helper, .defdir = "C:\\AUTO"};
+    char *args[] = {helper, program, "two words", "", NULL};
+    char *env[] = {"PTTERM_PROBE=env", NULL};
+    short peer = -1;
+
+    VERIFY(mt_appl_init(&aes) > 0);
+    VERIFY(mt_appl_find("PTTERM", &aes) < 0);
+    for (int pass = 0; pass < 2; ++pass) {
+        short pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, GEMAPP, SHW_PARALLEL,
+                                   &launch, args, env, &aes);
+        VERIFY(pid > 0 && Pwaitpid(pid, 0, NULL) == (((long)pid << 16) | LAUNCH_PROBE_EXIT));
+        short terminal = mt_appl_find("PTTERM", &aes);
+        VERIFY(terminal > 0 && (pass == 0 || terminal == peer));
+        peer = terminal;
+
+        /* Wait for the UI to drain the PTY and retire its slave node. */
+        bool drained = false;
+        for (int i = 0; i < 100 && !drained; ++i) {
+            long directory = Dopendir("V:/dev/pts", 1);
+            char entry[16];
+            VERIFY(directory >= 0);
+            drained = Dreaddir(sizeof(entry), directory, entry) == ENMFIL;
+            VERIFY(Dclosedir(directory) == 0);
+            if (!drained)
+                mt_evnt_timer(20, &aes);
+        }
+        VERIFY(drained);
+    }
+    short window, owner;
+    VERIFY(mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &aes) && window > 0 && owner == peer);
+    VERIFY(send_words(&aes, peer, (short[8]){WM_CLOSED, aes.ap_id, 0, window}));
+    VERIFY(mt_appl_exit(&aes));
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1)
+        return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
     if (!check_wait())
         return EXIT_FAILURE;
 
@@ -361,7 +427,7 @@ int main(void)
         fprintf(stderr, "pt/Term AES+MU_IO probe failed: %s\n", error);
     bool ok = !error && check_app(&app);
     aes_app_close(&app);
-    if (!ok || !check_packaged_program())
+    if (!ok || !check_packaged_program() || !check_packaged_launcher())
         return EXIT_FAILURE;
     return puts("pt/Term AES+MU_IO probe passed") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
 }

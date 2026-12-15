@@ -43,7 +43,7 @@ make TARGET=arm check stage
 ```
 
 `check` verifies the ELF ABI, pTOS interpreter and shared dependencies.
-`stage` writes `PTTERM.PRG`, `PTTERM.RSC`, `LICENSE` and libvterm's MIT
+`stage` writes `PTTERM.PRG`, `PTCALL.APP`, `PTTERM.RSC`, `LICENSE` and libvterm's MIT
 notice `VTERM.LIC` under `dist/<target>/`. GitHub Actions uploads those
 files for each target. The host tests run without the target SDK.
 
@@ -92,8 +92,8 @@ replies back to the slave. The backend watches the nonblocking master
 through `MU_IO` and drains final output before closing after hangup.
 
 Starting shells with controlling terminals and job control depends on
-[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178). The native
-app currently exposes the slave for an external peer.
+[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178).
+The launcher connects standard input, output and error to the PTY.
 
 ## AES event loop
 
@@ -125,6 +125,15 @@ Copy the program and resource into the same directory on a pTOS volume.
 Use a graphical pTOS installation that provides libaes, libvdi and their
 runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM.PRG` from the GEM desktop.
 
+For console launches through `shel_write`, put `PTCALL.APP` alongside
+`PTTERM.PRG` and set `TOSRUN=C:\\PTTERM\\PTCALL.APP` in the desktop's environment
+on a pTOS build with `TOSRUN` support. `PTCALL.APP program [arguments]` also
+works when launched directly. The helper sends `VA_START` to a running
+pt/Term or starts a new instance if none is available or its window is busy.
+It uses the native AES message body to copy the program path and receive the
+PTY slave path in `AV_STARTED`. The helper then executes the console program
+in place with its original arguments, environment and working directory.
+
 ## QEMU smoke test
 
 The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
@@ -136,6 +145,9 @@ bytes and cursor replies, and final output after hangup. It also launches
 the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
 through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime
 in `GEMSYS`. CI uploads `build/qemu/serial.log`.
+The probe also launches a console program through `PTCALL.APP` on a cold
+start and in an existing window. It checks PTY I/O, argument boundaries,
+working directory, environment and the program's exit status.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
 mtools installed, run:

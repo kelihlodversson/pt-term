@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <stdio.h>
+#include <string.h>
 
 #include <gemerror.h>
 #include <libvdi_display.h>
 
 #include "aes_app.h"
+#include "av_start.h"
 
 /* Tree and object indexes in resources/build-rsc.py. */
 enum { ABOUT_TREE, MENU_TREE };
@@ -95,6 +97,43 @@ static void toggle_full(AesApp *app)
     set_window_bounds(app, &full);
 }
 
+static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
+                            const uint8_t *message)
+{
+    if (info->sender <= 0)
+        return;
+    if (!info->size) {
+        if (app->launch_peer == info->sender)
+            app->launch_peer = 0;
+        return;
+    }
+    if (info->size > PTTERM_PATH_MAX || !*message ||
+        memchr(message, 0, info->size) != message + info->size - 1)
+        return;
+
+    if (!native_pty_active(app->pty)) {
+        NativePty *pty = native_pty_open(app->loop, app->terminal, app->view.rows, app->view.cols);
+        if (pty) {
+            native_pty_close(app->pty);
+            app->pty = pty;
+            app->launch_peer = 0;
+        }
+    }
+    if (app->launch_peer || !native_pty_active(app->pty)) {
+        mt_appl_write(info->sender, PTTERM_AV_STARTED, NULL, 0, &app->aes);
+        return;
+    }
+
+    const char *path = native_pty_slave_path(app->pty);
+    if (mt_appl_write(info->sender, PTTERM_AV_STARTED, (const uint8_t *)path,
+                      strlen(path) + 1, &app->aes) == 0) {
+        app->launch_peer = info->sender;
+        snprintf(app->title, sizeof(app->title), "pt/Term - %s", (const char *)message);
+        mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes);
+        mt_wind_set_int(app->window, WF_TOP, 0, &app->aes);
+    }
+}
+
 static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
                         const uint8_t *message)
 {
@@ -103,6 +142,10 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
     /* AES handles provenance for lifecycle messages. */
     if (info->name == AP_TERM) {
         app->running = false;
+        return;
+    }
+    if (info->name == PTTERM_VA_START) {
+        handle_va_start(app, info, message);
         return;
     }
     if (info->size != sizeof(words))
