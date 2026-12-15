@@ -209,25 +209,44 @@ static bool check_native_pty(AesApp *app)
     return true;
 }
 
+static bool expect_window(AesApp *app, const GRECT *expected)
+{
+    for (int i = 0; i < 16; ++i) {
+        GRECT current;
+
+        VERIFY(aes_app_step(app, 0) >= 0);
+        VERIFY(mt_wind_get_grect(app->window, WF_CURRXYWH, &current, &app->aes));
+        if (current.g_x == expected->g_x && current.g_y == expected->g_y &&
+            current.g_w == expected->g_w && current.g_h == expected->g_h)
+            return true;
+    }
+    fprintf(stderr, "pt/Term AES+MU_IO probe failed: expected window geometry\n");
+    return false;
+}
+
 static bool check_app(AesApp *app)
 {
-    GRECT bounds, current;
+    GRECT bounds, full;
+    short kind;
+    short toggle[8] = {WM_FULLED, app->id, 0, app->window};
 
+    VERIFY(mt_wind_get_int(app->window, WF_KIND, &kind, &app->aes) && (kind & FULLER));
     VERIFY(mt_wind_get_grect(app->window, WF_CURRXYWH, &bounds, &app->aes));
+    VERIFY(mt_wind_get_grect(app->window, WF_FULLXYWH, &full, &app->aes));
+
+    bounds.g_w -= 8;
+    VERIFY(send_words(&app->aes, app->id, (short[8]){WM_SIZED, app->id, 0, app->window,
+                                     bounds.g_x, bounds.g_y, bounds.g_w, bounds.g_h}));
+    VERIFY(expect_window(app, &bounds));
+    VERIFY(send_words(&app->aes, app->id, toggle) && expect_window(app, &full));
+    VERIFY(send_words(&app->aes, app->id, toggle) && expect_window(app, &bounds));
+
     VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, 3, 8}));
     for (int i = 0; i < 16 && !app->show_about; ++i)
         VERIFY(aes_app_step(app, 0) >= 0);
+    VERIFY(app->show_about && (app->about[0].ob_state & OS_OUTLINED));
+    VERIFY(check_native_pty(app));
     VERIFY(app->show_about);
-
-    VERIFY(send_words(&app->aes, app->id, (short[8]){WM_SIZED, app->id, 0, app->window,
-                                     bounds.g_x, bounds.g_y, bounds.g_w - 8, bounds.g_h}));
-    for (int i = 0; i < 16; ++i) {
-        VERIFY(aes_app_step(app, 0) >= 0);
-        VERIFY(mt_wind_get_grect(app->window, WF_CURRXYWH, &current, &app->aes));
-        if (current.g_w == bounds.g_w - 8)
-            break;
-    }
-    VERIFY(current.g_w == bounds.g_w - 8);
 
     VERIFY(send_words(&app->aes, app->id, (short[8]){WM_CLOSED, app->id, 0, app->window}));
     for (int i = 0; i < 16 && app->running; ++i)
@@ -301,7 +320,7 @@ int main(void)
     const char *error = aes_app_open(&app);
     if (error)
         fprintf(stderr, "pt/Term AES+MU_IO probe failed: %s\n", error);
-    bool ok = !error && check_native_pty(&app) && check_app(&app);
+    bool ok = !error && check_app(&app);
     aes_app_close(&app);
     if (!ok || !check_packaged_program())
         return EXIT_FAILURE;

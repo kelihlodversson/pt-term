@@ -12,6 +12,7 @@ typedef struct {
     char title[48];
     OBJECT *menu;
     OBJECT *about;
+    GRECT about_bounds;
     short id;
     short window;
     bool resource_loaded;

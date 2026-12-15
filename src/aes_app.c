@@ -9,9 +9,9 @@
 /* Tree and object indexes in resources/build-rsc.py. */
 enum { ABOUT_TREE, MENU_TREE };
 enum { INITIAL_ROWS = 24, INITIAL_COLS = 80 };
-enum { ABOUT_OK = 2, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9 };
+enum { ABOUT_OK = 3, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9 };
 
-static void redraw(AesApp *app, const GRECT *damage)
+static void redraw(AesApp *app, const GRECT *clip)
 {
     AES_WINDOW_SCOPE scope = {0};
     GRECT work;
@@ -24,19 +24,77 @@ static void redraw(AesApp *app, const GRECT *damage)
         !mt_wind_draw_begin(app->window, &scope, &app->aes))
         return;
 
-    const GRECT *clip = damage ? damage : &work;
     background.ob_x = work.g_x;
     background.ob_y = work.g_y;
     background.ob_width = work.g_w;
     background.ob_height = work.g_h;
     mt_objc_draw(&background, 0, 0, clip->g_x, clip->g_y, clip->g_w, clip->g_h, &app->aes);
-
-    if (app->show_about) {
-        app->about->ob_x = work.g_x + (work.g_w - app->about->ob_width) / 2;
-        app->about->ob_y = work.g_y + (work.g_h - app->about->ob_height) / 2;
-        mt_objc_draw(app->about, 0, 1, clip->g_x, clip->g_y, clip->g_w, clip->g_h, &app->aes);
-    }
     mt_wind_draw_end(&scope, &app->aes);
+}
+
+static bool dial_about(AesApp *app, short mode)
+{
+    const GRECT *r = &app->about_bounds;
+
+    return mt_form_dial(mode, 0, 0, 0, 0, r->g_x, r->g_y, r->g_w, r->g_h, &app->aes);
+}
+
+static void finish_about(AesApp *app)
+{
+    if (!app->show_about)
+        return;
+
+    mt_wind_update(END_MCTRL, &app->aes);
+    dial_about(app, FMD_FINISH);
+    app->show_about = false;
+}
+
+static void open_about(AesApp *app)
+{
+    GRECT *r = &app->about_bounds;
+
+    if (app->show_about || !mt_form_center_grect(app->about, r, &app->aes) ||
+        !dial_about(app, FMD_START))
+        return;
+    if (!mt_wind_update(BEG_MCTRL | NO_BLOCK, &app->aes)) {
+        dial_about(app, FMD_FINISH);
+        return;
+    }
+
+    /* Let the main event loop continue servicing PTY readiness. */
+    app->show_about = true;
+    app->about[ABOUT_OK].ob_state &= ~OS_SELECTED;
+    if (!mt_objc_draw(app->about, 0, 1, r->g_x, r->g_y, r->g_w, r->g_h, &app->aes))
+        finish_about(app);
+}
+
+static void about_button(AesApp *app, short x, short y)
+{
+    const GRECT *r = &app->about_bounds;
+    unsigned short state = app->about[ABOUT_OK].ob_state;
+    bool hit = mt_objc_find(app->about, 0, 1, x, y, &app->aes) == ABOUT_OK;
+
+    if (!app->button_down && (state & OS_SELECTED) && hit) {
+        finish_about(app);
+        return;
+    }
+    unsigned short next = app->button_down && hit ? state | OS_SELECTED : state & ~OS_SELECTED;
+    if (next != state)
+        mt_objc_change(app->about, ABOUT_OK, 0, r->g_x, r->g_y, r->g_w, r->g_h, next, 1, &app->aes);
+}
+
+static void toggle_full(AesApp *app)
+{
+    GRECT current, full;
+
+    if (!mt_wind_get_grect(app->window, WF_CURRXYWH, &current, &app->aes) ||
+        !mt_wind_get_grect(app->window, WF_FULLXYWH, &full, &app->aes))
+        return;
+    if (current.g_x == full.g_x && current.g_y == full.g_y &&
+        current.g_w == full.g_w && current.g_h == full.g_h &&
+        !mt_wind_get_grect(app->window, WF_PREVXYWH, &full, &app->aes))
+        return;
+    mt_wind_set_grect(app->window, WF_CURRXYWH, &full, &app->aes);
 }
 
 static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
@@ -57,14 +115,12 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
     if (info->name != (uint16_t)words[0])
         return;
     if (info->name == MN_SELECTED) {
-        if (words[3] == DESK_TITLE && words[4] == DESK_ABOUT) {
-            app->show_about = true;
-            redraw(app, NULL);
-        } else if (words[3] == FILE_TITLE && words[4] == FILE_QUIT) {
-            app->running = false;
-        }
         if (words[3] == DESK_TITLE || words[3] == FILE_TITLE)
             mt_menu_tnormal(app->menu, words[3], 1, &app->aes);
+        if (words[3] == DESK_TITLE && words[4] == DESK_ABOUT)
+            open_about(app);
+        else if (words[3] == FILE_TITLE && words[4] == FILE_QUIT)
+            app->running = false;
         return;
     }
     if (words[3] != app->window)
@@ -78,6 +134,9 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
     case WM_MOVED:
     case WM_SIZED:
         mt_wind_set_grect(app->window, WF_CURRXYWH, &rect, &app->aes);
+        break;
+    case WM_FULLED:
+        toggle_full(app);
         break;
     case WM_TOPPED:
         mt_wind_set_int(app->window, WF_TOP, 0, &app->aes);
@@ -105,12 +164,10 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
         return;
     }
 
-    if (((events & MU_KEYBD) && ((output->key & 0xff) == '\r' || (output->key & 0xff) == 27)) ||
-        ((events & MU_BUTTON) && app->button_down &&
-         mt_objc_find(app->about, 0, 1, output->x, output->y, &app->aes) == ABOUT_OK)) {
-        app->show_about = false;
-        redraw(app, NULL);
-    }
+    if ((events & MU_KEYBD) && ((output->key & 0xff) == '\r' || (output->key & 0xff) == 27))
+        finish_about(app);
+    else if (events & MU_BUTTON)
+        about_button(app, output->x, output->y);
 }
 
 const char *aes_app_open(AesApp *app)
@@ -152,7 +209,7 @@ const char *aes_app_open(AesApp *app)
 
     GRECT bounds = {desktop.g_x + desktop.g_w / 8, desktop.g_y + desktop.g_h / 8,
                     desktop.g_w * 3 / 4, desktop.g_h * 3 / 4};
-    app->window = mt_wind_create_grect(NAME | CLOSER | MOVER | SIZER, &desktop, &app->aes);
+    app->window = mt_wind_create_grect(NAME | CLOSER | FULLER | MOVER | SIZER, &desktop, &app->aes);
     if (app->window < 0 || !mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes) ||
         !mt_wind_open_grect(app->window, &bounds, &app->aes))
         return "could not open the pt/Term window";
@@ -181,6 +238,7 @@ int32_t aes_app_step(AesApp *app, int64_t milliseconds)
 
 void aes_app_close(AesApp *app)
 {
+    finish_about(app);
     if (app->window_open)
         mt_wind_close(app->window, &app->aes);
     if (app->window >= 0)
