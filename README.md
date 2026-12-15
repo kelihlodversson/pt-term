@@ -1,0 +1,135 @@
+# pt/Term
+
+pt/Term is a native AES terminal emulator in development for pTOS.
+`PTTERM.PRG` opens a GEM window with an About dialog and a File menu.
+
+## Build and stage
+
+CI builds on Ubuntu 24.04 amd64 with the
+[pTOS SDK 1.0.6 release](https://github.com/kelihlodversson/pTOS-toolchain/releases/tag/v1.0.6)
+for its native 32-bit descriptor bindings. The version and package
+checksums live in [`tools/ptos-toolchain.sha256`](tools/ptos-toolchain.sha256).
+On Ubuntu 24.04 amd64 with GNU Make, Python 3 and curl installed, install the
+pinned compiler SDK for your target.
+
+| `TARGET` | SDK package suffix | SDK command prefix | Application ABI |
+| --- | --- | --- | --- |
+| `m68k` | `m68k` | `m68k-unknown-ptos-prgelf-` | Big-endian ELF32, 68020–68060 code, cdecl |
+| `arm` | `arm` | `arm-unknown-ptos-elf-` | Little-endian ELF32, ARMv7-A AAPCS hard-float |
+| `x32` (default) | `x86-64` | `x86_64-unknown-ptos-elfx32-` | Little-endian ELF32, x86-64 ILP32 |
+
+For an ARM build with a GEM SDK already installed at `$GEM_SDK`:
+
+```sh
+bash tools/install-ptos-toolchain.sh arm
+make TARGET=arm GEM_SDK="$GEM_SDK" check stage
+make test
+```
+
+`GEM_SDK` points to a prefix with public headers in `include/` and
+the link libraries and `elfcrt0.o` in `lib/`. It defaults to
+`build/sdk/<target>/`. The app build uses those installed files.
+`CROSS_COMPILE` can select an absolute compiler prefix ending in a hyphen.
+
+The compiler SDK package currently leaves the GEM development files to the
+platform. To prepare a prefix from the pTOS revision in
+[`build.yml`](.github/workflows/build.yml), set `PTOS` to a separate checkout
+of that revision. With kconfiglib 14.1.0 installed, run:
+
+```sh
+git -C "$PTOS" submodule update --init lib/pt-libc lib/freetype lib/gemlib
+bash tools/build-gem-sdk.sh "$PTOS" arm build/sdk/arm
+make TARGET=arm check stage
+```
+
+`check` verifies the ELF ABI, pTOS interpreter and shared dependencies.
+`stage` writes `PTTERM.PRG`, `PTTERM.RSC`, `LICENSE` and libvterm's MIT
+notice `VTERM.LIC` under `dist/<target>/`. GitHub Actions uploads those
+files for each target. The host tests run without the target SDK.
+
+## Terminal engine
+
+The build fetches the [upstream libvterm 0.3.3 source archive](https://www.leonerd.org.uk/code/libvterm/),
+verifies its SHA-256, and applies the bounds patch in `vendor/`. The patch
+limits parser arguments and combining cells and validates UTF-8 scalar values.
+The release archive includes the generated character tables. The same C sources
+are compiled directly for the host and for each pTOS ABI. Set
+`LIBVTERM_ARCHIVE` to an already downloaded archive for an offline build. The
+same checksum verification applies.
+
+Each terminal model owns its UTF-8 parser, state, screen and a 4 KiB outbound
+queue. Feed PTY bytes into the model, then peek and consume the bytes actually
+written to the PTY. Queue overflow fails the session and preserves bytes
+already queued. Grid size is capped at 200 rows, 256 columns and 32,768 cells.
+The model exposes screen cells, cursor, palette and completed titles, and
+forwards damage, moves, bell, resize, terminal properties and scrollback hooks.
+The application will supply scrollback storage and rendering.
+
+`make test` covers split text and control input, Unicode widths and combining
+marks, colors, alternate screen, resize, scrollback callbacks, generated
+replies and bounded output. The ARM QEMU smoke test also exercises a live
+parser and cursor-position reply in the shipped `PTTERM.PRG`.
+
+## PTY sessions
+
+`make test` exercises the Unix98 session backend on Linux and macOS. It
+launches the requested program with a controlling terminal, foreground
+process group, working directory and environment. The backend exposes
+nonblocking poll interests and keeps child output buffered when the terminal
+needs to drain replies. The caller collects child exit separately from
+terminal EOF, so it can render final output after the child exits. TERM
+defaults to `dumb` until pt/Term ships its terminfo entry.
+
+The host tests cover simultaneous sessions, canonical and raw input,
+SIGWINCH, Ctrl-C and Ctrl-Z, launch failures, hangup, final output, and a
+descriptor above 32767 on Linux when the host limit permits it.
+
+On pTOS, pt/Term allocates a Unix98 PTY from `V:/dev/ptmx` and shows the
+unlocked slave path (`V:/dev/pts/<n>`) in the window title. A program can
+open that endpoint directly or use it for standard I/O. pt/Term feeds
+slave output into libvterm and sends ASCII keyboard input and libvterm
+replies back to the slave. The backend watches the nonblocking master
+through `MU_IO` and drains final output before closing after hangup.
+
+Starting shells with controlling terminals and job control depends on
+[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178). The native
+app currently exposes the slave for an external peer.
+
+## AES event loop
+
+The application consumes complete AES messages and dispatches input and
+descriptor readiness from one native `evnt_multi` call. Session code can
+register a 32-bit descriptor with `aes_loop_watch`, change its poll
+interests with `aes_loop_set_events`, and remove it before closing with
+`aes_loop_unwatch`. The I/O callback receives all returned poll bits,
+including error, hangup and invalid descriptor. It should perform bounded
+nonblocking work. The native application waits without a timer when idle.
+
+### Run
+
+Copy the program and resource into the same directory on a pTOS volume.
+Use a graphical pTOS installation that provides libaes, libvdi and their
+runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM.PRG` from the GEM desktop.
+
+## QEMU smoke test
+
+The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
+The test exercises simultaneous AES messages and pipe I/O, hangup, a
+reused descriptor numbered 40000, menu dispatch and window resize. With a
+real PTY pair it checks slave-to-libvterm output, master-to-slave keyboard
+bytes and cursor replies, and final output after hangup. It also launches
+the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
+through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime
+in `GEMSYS`. CI uploads `build/qemu/serial.log`.
+
+With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
+mtools installed, run:
+
+```sh
+make -C "$PTOS" -j2 virt-arm.elf
+make TARGET=arm stage build/arm/TESTAES.PRG
+python3 tests/smoke-qemu.py "$PTOS" dist/arm build/arm/TESTAES.PRG
+```
+
+The [project roadmap](https://github.com/kelihlodversson/pt-term/issues/1)
+tracks libvterm, PTYs, the AES event loop and the VDI renderer.

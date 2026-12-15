@@ -1,0 +1,5 @@
+# release: 1.0.6
+# Official pTOS-toolchain Ubuntu packages. Update the release and all three hashes together.
+08bce63944cdeaf9926c45202276a599f6c4665fdb4411a322477621e65fee3e  ptos-sdk-m68k_1.0.6_amd64.deb
+35e4f1354234b2d80b63730e15d887045ff6fced824830f538031c751710d6e9  ptos-sdk-arm_1.0.6_amd64.deb
+41f5f5a109301abea71144b9b02af85e82474767a57624a567775eda5d48f397  ptos-sdk-x86-64_1.0.6_amd64.deb

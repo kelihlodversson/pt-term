@@ -1,0 +1,82 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Host smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - run: make test
+
+  native:
+    name: Native ELF (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: m68k, package: m68k}
+          - {target: arm, package: arm}
+          - {target: x32, package: x86-64}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install the pinned pTOS SDK
+        env:
+          SDK_PACKAGE: ${{ matrix.package }}
+        run: bash tools/install-ptos-toolchain.sh "$SDK_PACKAGE"
+      - name: Check out the pinned pTOS graphics SDK source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: kelihlodversson/pTOS
+          ref: 50986683154e326ebe9b310011a2f18b7f1b61cb
+          path: build/ptos-sdk-source
+          persist-credentials: false
+      - name: Build and install the pTOS GEM development files
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          sudo apt-get install -y --no-install-recommends python3-venv
+          git -C build/ptos-sdk-source submodule update --init --depth 1 lib/pt-libc lib/freetype lib/gemlib
+          python3 -m venv "$RUNNER_TEMP/ptos-kconfig"
+          "$RUNNER_TEMP/ptos-kconfig/bin/pip" install --disable-pip-version-check kconfiglib==14.1.0
+          export PATH="$RUNNER_TEMP/ptos-kconfig/bin:$PATH"
+          bash tools/build-gem-sdk.sh build/ptos-sdk-source "$TARGET" "build/sdk/$TARGET"
+          if [[ "$TARGET" == arm ]]; then
+            make -C build/ptos-sdk-source --jobs=2 virt-arm.elf
+          fi
+      - name: Build and stage the native program with its GEM resource
+        env:
+          TARGET: ${{ matrix.target }}
+        run: make --jobs=2 check stage
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pt-term-${{ matrix.target }}
+          path: |
+            dist/${{ matrix.target }}/PTTERM.PRG
+            dist/${{ matrix.target }}/PTTERM.RSC
+            dist/${{ matrix.target }}/LICENSE
+            dist/${{ matrix.target }}/VTERM.LIC
+          if-no-files-found: error
+      - name: Smoke-test native AES, MU_IO and PTY I/O in the pTOS ARM guest
+        if: matrix.target == 'arm'
+        run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools
+          make TARGET=arm build/arm/TESTAES.PRG
+          python3 tests/smoke-qemu.py build/ptos-sdk-source dist/arm build/arm/TESTAES.PRG
+      - name: Upload the QEMU console log
+        if: always() && matrix.target == 'arm'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pt-term-arm-qemu-log
+          path: build/qemu/serial.log
+          if-no-files-found: ignore
