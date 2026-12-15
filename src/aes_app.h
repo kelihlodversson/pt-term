@@ -5,26 +5,33 @@
 #include "native_pty.h"
 #include "vdi_terminal.h"
 
-typedef struct {
-    AESGLOBAL aes;
-    AesLoop *loop;
+typedef struct AesSession {
+    struct AesSession *next;
     Terminal *terminal;
     NativePty *pty;
     VdiTerminal view;
     char title[48];
+    short window;
+    short launch_peer;
+    bool window_open;
+    bool close_if_cancelled;
+    bool layout_failed;
+} AesSession;
+
+typedef struct {
+    AESGLOBAL aes;
+    AesLoop *loop;
+    AesSession *sessions;
+    AesSession *current;
     OBJECT *menu;
     OBJECT *about;
     GRECT about_bounds;
     short id;
-    short window;
-    short launch_peer;
     bool resource_loaded;
     bool menu_installed;
-    bool window_open;
     bool running;
     bool show_about;
     bool button_down;
-    bool layout_failed;
 } AesApp;
 
 /* Returns a startup error string, or NULL on success. */

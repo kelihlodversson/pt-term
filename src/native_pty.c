@@ -171,7 +171,16 @@ const char *native_pty_slave_path(const NativePty *pty)
 
 bool native_pty_active(const NativePty *pty)
 {
-    return pty->master >= 0;
+    return pty && pty->master >= 0;
+}
+
+bool native_pty_busy(const NativePty *pty)
+{
+    struct ptos_pty_info info;
+
+    return native_pty_active(pty) &&
+           (Fcntl(pty->master, (long)(uintptr_t)&info, PTOS_TIOCGPTINFO) < 0 ||
+            (info.flags & PTOS_PTY_SLAVE_OPENED));
 }
 
 int32_t native_pty_error(const NativePty *pty)

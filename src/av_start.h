@@ -4,7 +4,7 @@
 
 /* pTOS AES copies the string in the message body across address spaces.
  * VA_START carries the executable path. AV_STARTED carries a slave path,
- * or no body when the window is busy. An empty VA_START cancels a claim. */
+ * or no body when a session cannot be opened. An empty VA_START cancels a claim. */
 enum { PTTERM_VA_START = 0x4711, PTTERM_AV_STARTED = 0x4738, PTTERM_PATH_MAX = 260 };
 
 #endif

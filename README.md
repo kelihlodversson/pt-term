@@ -127,8 +127,11 @@ runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM
 
 For console launches through `shel_write`, set `TOSRUN=C:\\PTTERM\\PTTERM.PRG`
 in the desktop's environment on a pTOS build with `TOSRUN` support. AES sends
-`VA_START` directly to a running pt/Term and starts pt/Term when it needs a
-window. The native AES message carries the program path. pt/Term returns
+`VA_START` directly to a running pt/Term and starts pt/Term if it is absent.
+A busy window stays open and pt/Term opens a new window for the incoming
+session in the same process. Each window has its own PTY and terminal state.
+Keyboard input follows the frontmost window, and closing one window ends
+only its session. The native AES message carries the program path. pt/Term returns
 the PTY slave path in `AV_STARTED`, and AES starts the console program with
 its original arguments, environment and working directory.
 
@@ -144,8 +147,11 @@ the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
 through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime
 in `GEMSYS`. CI uploads `build/qemu/serial.log`.
 The probe also launches a console program through `shel_write` and `TOSRUN`
-on a cold start and in an existing window. It checks PTY I/O, argument boundaries,
-working directory, environment and the program's exit status.
+on a cold start, in an existing idle window, and while a session is still
+running. It checks separate PTY replies in both windows under the same AES
+application ID. It closes the newer window and verifies that the original
+session continues. The probe checks arguments, working directory,
+environment and the program's exit status.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
 mtools installed, run:

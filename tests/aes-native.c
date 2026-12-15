@@ -181,48 +181,53 @@ static short window_pixel(short handle, short x, short y)
 
 static bool check_drawn_cells(AesApp *app)
 {
+    AesSession *session = app->sessions;
     GRECT work;
     AES_WINDOW_SCOPE scope = {0};
 
-    VERIFY(mt_wind_get_grect(app->window, WF_WORKXYWH, &work, &app->aes));
-    VERIFY(mt_wind_draw_begin(app->window, &scope, &app->aes));
+    VERIFY(mt_wind_get_grect(session->window, WF_WORKXYWH, &work, &app->aes));
+    VERIFY(mt_wind_draw_begin(session->window, &scope, &app->aes));
     int x = work.g_x + VDI_TERMINAL_PADDING, y = work.g_y + VDI_TERMINAL_PADDING;
-    short background = window_pixel(app->view.handle, work.g_x + 1, work.g_y + 1);
-    short colored = window_pixel(app->view.handle, x + app->view.cell_width + 1, y + 1);
+    short background = window_pixel(session->view.handle, work.g_x + 1, work.g_y + 1);
+    short colored = window_pixel(session->view.handle, x + session->view.cell_width + 1, y + 1);
     int ink = 0;
     bool readable = true;
 
-    for (int dy = 0; dy < app->view.cell_height; ++dy) {
-        for (int dx = 0; dx < app->view.cell_width; ++dx) {
-            short pen = window_pixel(app->view.handle, x + dx, y + dy);
+    for (int dy = 0; dy < session->view.cell_height; ++dy) {
+        for (int dx = 0; dx < session->view.cell_width; ++dx) {
+            short pen = window_pixel(session->view.handle, x + dx, y + dy);
             readable = readable && pen >= 0;
             ink += pen != background;
         }
     }
     VERIFY(mt_wind_draw_end(&scope, &app->aes));
     VERIFY(readable && background >= 0 && colored >= 0 && colored != background);
-    VERIFY(ink > 0 && ink < app->view.cell_width * app->view.cell_height);
+    VERIFY(ink > 0 && ink < session->view.cell_width * session->view.cell_height);
     return true;
 }
 
 static bool check_native_pty(AesApp *app)
 {
+    AesSession *session = app->sessions;
     static const char query[] = "A\x1b[48;2;15;60;220m \x1b[0m\x1b[1;2H\x1b[6n";
     struct ptos_winsize winsize;
     VTermScreenCell cell;
     char final_output[1100] = {0};
 
-    const char *path = native_pty_slave_path(app->pty);
+    char path[32];
+    strcpy(path, native_pty_slave_path(session->pty));
+    VERIFY(!native_pty_busy(session->pty));
     gemdos_fd_t slave = Fopen(path, O_RDWR | O_NONBLOCK);
     VERIFY(slave >= 0);
+    VERIFY(native_pty_busy(session->pty));
     VERIFY(Fcntl(slave, (long)(uintptr_t)&winsize, PTOS_TIOCGWINSZ) == 0 &&
-           winsize.rows == app->view.rows && winsize.cols == app->view.cols);
+           winsize.rows == session->view.rows && winsize.cols == session->view.cols);
     VERIFY(set_raw(slave));
 
     VERIFY(Fwrite(slave, sizeof(query) - 1, query) == sizeof(query) - 1);
     int32_t events = aes_app_step(app, 0);
     VERIFY(events >= 0 && (events & MU_IO));
-    VERIFY(terminal_cell(app->terminal, (VTermPos){0, 0}, &cell) && cell.chars[0] == 'A');
+    VERIFY(terminal_cell(session->terminal, (VTermPos){0, 0}, &cell) && cell.chars[0] == 'A');
     VERIFY(expect_pty_output(app, slave, "\x1b[1;2R"));
 
     VERIFY(check_drawn_cells(app));
@@ -232,7 +237,7 @@ static bool check_native_pty(AesApp *app)
         VERIFY(aes_app_step(app, 0) >= 0);
     VERIFY(app->show_about && (app->about[0].ob_state & OS_OUTLINED));
 
-    native_pty_key(app->pty, 'q');
+    native_pty_key(session->pty, 'q');
     VERIFY(expect_pty_output(app, slave, "q"));
     events = aes_app_step(app, 0);
     VERIFY(events >= 0 && !(events & MU_IO));
@@ -241,12 +246,12 @@ static bool check_native_pty(AesApp *app)
     memcpy(final_output + sizeof(final_output) - 3, "\r\nZ", 3);
     VERIFY(Fwrite(slave, sizeof(final_output), final_output) == sizeof(final_output));
     VERIFY(Fclose(slave) == 0);
-    for (int i = 0; i < 16 && native_pty_active(app->pty); ++i) {
+    for (int i = 0; i < 16 && native_pty_active(session->pty); ++i) {
         events = aes_app_step(app, 0);
         VERIFY(events >= 0 && (events & MU_IO));
     }
-    VERIFY(!native_pty_active(app->pty) && native_pty_error(app->pty) == 0);
-    VERIFY(terminal_cell(app->terminal, (VTermPos){1, 0}, &cell) && cell.chars[0] == 'Z');
+    VERIFY(!session->pty && !strcmp(session->title, "pt/Term - PTY disconnected"));
+    VERIFY(terminal_cell(session->terminal, (VTermPos){1, 0}, &cell) && cell.chars[0] == 'Z');
     VERIFY(Fopen(path, O_RDWR | O_NONBLOCK) < 0);
     events = aes_app_step(app, 0);
     VERIFY(events >= 0 && !(events & MU_IO));
@@ -255,11 +260,12 @@ static bool check_native_pty(AesApp *app)
 
 static bool expect_window(AesApp *app, const GRECT *expected)
 {
+    AesSession *session = app->sessions;
     for (int i = 0; i < 16; ++i) {
         GRECT current;
 
         VERIFY(aes_app_step(app, 0) >= 0);
-        VERIFY(mt_wind_get_grect(app->window, WF_CURRXYWH, &current, &app->aes));
+        VERIFY(mt_wind_get_grect(session->window, WF_CURRXYWH, &current, &app->aes));
         if (current.g_x == expected->g_x && current.g_y == expected->g_y &&
             current.g_w == expected->g_w && current.g_h == expected->g_h)
             return true;
@@ -270,16 +276,17 @@ static bool expect_window(AesApp *app, const GRECT *expected)
 
 static bool check_app(AesApp *app)
 {
+    AesSession *session = app->sessions;
     GRECT bounds, full;
     short kind;
-    short toggle[8] = {WM_FULLED, app->id, 0, app->window};
+    short toggle[8] = {WM_FULLED, app->id, 0, session->window};
 
-    VERIFY(mt_wind_get_int(app->window, WF_KIND, &kind, &app->aes) && (kind & FULLER));
-    VERIFY(mt_wind_get_grect(app->window, WF_CURRXYWH, &bounds, &app->aes));
-    VERIFY(mt_wind_get_grect(app->window, WF_FULLXYWH, &full, &app->aes));
+    VERIFY(mt_wind_get_int(session->window, WF_KIND, &kind, &app->aes) && (kind & FULLER));
+    VERIFY(mt_wind_get_grect(session->window, WF_CURRXYWH, &bounds, &app->aes));
+    VERIFY(mt_wind_get_grect(session->window, WF_FULLXYWH, &full, &app->aes));
 
     bounds.g_w -= 8;
-    VERIFY(send_words(&app->aes, app->id, (short[8]){WM_SIZED, app->id, 0, app->window,
+    VERIFY(send_words(&app->aes, app->id, (short[8]){WM_SIZED, app->id, 0, session->window,
                                      bounds.g_x, bounds.g_y, bounds.g_w, bounds.g_h}));
     VERIFY(expect_window(app, &bounds));
     VERIFY(send_words(&app->aes, app->id, toggle) && expect_window(app, &full));
@@ -288,7 +295,7 @@ static bool check_app(AesApp *app)
     VERIFY(check_native_pty(app));
     VERIFY(app->show_about);
 
-    VERIFY(send_words(&app->aes, app->id, (short[8]){WM_CLOSED, app->id, 0, app->window}));
+    VERIFY(send_words(&app->aes, app->id, (short[8]){WM_CLOSED, app->id, 0, session->window}));
     for (int i = 0; i < 16 && app->running; ++i)
         VERIFY(aes_app_step(app, 0) >= 0);
     VERIFY(!app->running);
@@ -354,24 +361,47 @@ static bool check_packaged_program(void)
 static const char launch_probe_path[] = "C:\\PTTERM\\PROBE.TTP";
 enum { LAUNCH_PROBE_EXIT = 37 };
 
-static bool check_launch_stdio(int argc, char **argv)
+static bool check_cursor_reply(char column)
 {
-    static const char position[] = "\x1b[1;1H";
+    char position[] = "\x1b[1;1H";
     static const char query[] = "\x1b[6n";
-    static const char reply[] = "\x1b[1;1R";
-    char bytes[sizeof(reply) - 1], directory[260];
-    const char *tag = getenv("PTTERM_PROBE");
+    char reply[] = "\x1b[1;1R";
+    char bytes[sizeof(reply) - 1];
     POLLFD fd = {.fd = 0, .events = POLLIN};
 
-    VERIFY(argc == 3 && !strcmp(argv[0], launch_probe_path) &&
-           !strcmp(argv[1], "two words") && !*argv[2]);
-    VERIFY(tag && !strcmp(tag, "env") && Dgetpath(directory, 3) == 0 && !strcmp(directory, "\\AUTO"));
-    VERIFY(set_raw(0));
+    position[4] = reply[4] = column;
     VERIFY(write(2, position, sizeof(position) - 1) == sizeof(position) - 1);
     VERIFY(write(1, query, sizeof(query) - 1) == sizeof(query) - 1);
     VERIFY(Fpoll_time64(&fd, 1, 2000) == 1 && (fd.revents & POLLIN));
     VERIFY(read(0, bytes, sizeof(bytes)) == sizeof(bytes) && !memcmp(bytes, reply, sizeof(bytes)));
     return true;
+}
+
+static bool check_launch_stdio(int argc, char **argv)
+{
+    char directory[260];
+    const char *tag = getenv("PTTERM_PROBE");
+
+    VERIFY(argc == 3 && !strcmp(argv[0], launch_probe_path) && !strcmp(argv[1], "two words"));
+    VERIFY(tag && !strcmp(tag, "env") && Dgetpath(directory, 3) == 0 && !strcmp(directory, "\\AUTO"));
+    VERIFY(set_raw(0));
+    if (!*argv[2])
+        return check_cursor_reply('1');
+
+    /* Keep both sessions live until the test releases them individually. */
+    VERIFY(!strcmp(argv[2], "3") || !strcmp(argv[2], "5"));
+    char gate[] = "C:\\AUTO\\GATE0";
+    gate[sizeof(gate) - 2] = *argv[2];
+    VERIFY(check_cursor_reply(*argv[2]));
+    for (int i = 0; i < 250; ++i) {
+        gemdos_fd_t fd = Fopen(gate, O_RDONLY);
+        if (fd >= 0) {
+            VERIFY(Fclose(fd) == 0);
+            return check_cursor_reply(*argv[2]);
+        }
+        VERIFY(Fpoll_time64(NULL, 0, 20) == 0);
+    }
+    VERIFY(false);
 }
 
 static bool check_launch_messages(short pid, AESGLOBAL *aes)
@@ -394,6 +424,45 @@ static bool check_launch_messages(short pid, AESGLOBAL *aes)
         }
     }
     VERIFY(queued && exited);
+    return true;
+}
+
+static short wait_for_top_window(AESGLOBAL *aes, short peer, short other)
+{
+    for (int i = 0; i < 100; ++i) {
+        short window, owner;
+        if (mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, aes) &&
+            owner == peer && window > 0 && window != other)
+            return window;
+        mt_evnt_timer(20, aes);
+    }
+    return -1;
+}
+
+static bool release_probe(const char *gate, short pid)
+{
+    gemdos_fd_t fd = Fcreate(gate, 0);
+    VERIFY(fd >= 0 && Fclose(fd) == 0);
+    VERIFY(Pwaitpid(pid, 0, NULL) == (((long)pid << 16) | LAUNCH_PROBE_EXIT));
+    return true;
+}
+
+static bool check_overlapping_launches(AESGLOBAL *aes, short peer, SHELW *launch, char **env)
+{
+    char *args[] = {launch->newcmd, "two words", "3", NULL};
+    short first = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL, launch, args, env, aes);
+    short original = wait_for_top_window(aes, peer, 0);
+    VERIFY(first > 0 && original > 0);
+
+    args[2] = "5";
+    short second = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL, launch, args, env, aes);
+    short additional = wait_for_top_window(aes, peer, original);
+    VERIFY(second > 0 && additional > 0);
+
+    VERIFY(release_probe("C:\\AUTO\\GATE5", second));
+    VERIFY(send_words(aes, peer, (short[8]){WM_CLOSED, aes->ap_id, 0, additional}));
+    VERIFY(wait_for_top_window(aes, peer, additional) == original);
+    VERIFY(release_probe("C:\\AUTO\\GATE3", first));
     return true;
 }
 
@@ -435,6 +504,7 @@ static bool check_tosrun(void)
         }
         VERIFY(drained);
     }
+    VERIFY(check_overlapping_launches(&aes, peer, &launch, env));
     short window, owner;
     VERIFY(mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &aes) && window > 0 && owner == peer);
     VERIFY(send_words(&aes, peer, (short[8]){WM_CLOSED, aes.ap_id, 0, window}));
