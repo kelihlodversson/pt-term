@@ -7,7 +7,7 @@
 #include "terminal.h"
 
 #ifdef PTTERM_NATIVE_GEM
-#include <errno.h>
+#include <gemerror.h>
 
 #include "aes_app.h"
 #endif
@@ -48,7 +48,7 @@ int main(void)
     }
     while (app.running) {
         int32_t events = aes_app_step(&app, -1);
-        if (events < 0 && events != -EINTR) {
+        if (events < 0 && events != EINTR) {
             fprintf(stderr, "pt/Term: AES event wait failed (%ld)\n", (long)events);
             status = EXIT_FAILURE;
             break;

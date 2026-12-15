@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
-#include <errno.h>
 #include <stdlib.h>
+
+#include <gemerror.h>
 
 #include "aes_loop.h"
 
@@ -107,7 +108,7 @@ static int32_t read_message(AesLoop *loop, size_t size)
     if (size > loop->message_capacity) {
         uint8_t *buffer = realloc(loop->message, size);
         if (!buffer)
-            return -ENOMEM;
+            return ENSMEM;
         loop->message = buffer;
         loop->message_capacity = size;
     }
@@ -115,7 +116,7 @@ static int32_t read_message(AesLoop *loop, size_t size)
     int32_t count = mt_appl_read(size ? loop->message : NULL, size, loop->aes);
     if (count < 0)
         return count;
-    return (size_t)count == size ? 0 : -EMSGSIZE;
+    return (size_t)count == size ? 0 : EMSGSIZE;
 }
 
 int32_t aes_loop_step(AesLoop *loop, uint32_t events, const struct EVNT_MULTI_OPTS *options,
@@ -157,5 +158,5 @@ int32_t aes_loop_step(AesLoop *loop, uint32_t events, const struct EVNT_MULTI_OP
         }
     }
 
-    return message_error < 0 && message_error != -EAGAIN ? message_error : ready;
+    return message_error < 0 && message_error != EAGAIN ? message_error : ready;
 }

@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
+
+#include <native_fd_abi.h>
 
 #include "aes_app.h"
 
@@ -34,6 +35,23 @@ typedef struct {
     bool ok;
 } MessageResult;
 
+/* The pinned compiler SDK exposes the trap bindings and classic GEMDOS
+ * file calls. Use the platform SDK's 32-bit opcodes for this probe. */
+static long pipe32(int32_t fds[2])
+{
+    return trap_1_wl(GEMDOS_FPIPE32, (long)(uintptr_t)fds);
+}
+
+static long close32(int32_t fd)
+{
+    return trap_1_wl(GEMDOS_FCLOSE32, fd);
+}
+
+static long write_byte(int32_t fd, char byte)
+{
+    return trap_1_wlll(GEMDOS_FWRITE32, fd, 1, (long)(uintptr_t)&byte);
+}
+
 static void pipe_event(int32_t fd, uint16_t revents, void *data)
 {
     IoResult *result = data;
@@ -41,7 +59,8 @@ static void pipe_event(int32_t fd, uint16_t revents, void *data)
     ++result->calls;
     result->fd = fd;
     result->revents = revents;
-    if ((revents & PTOS_POLLIN) && read(fd, &result->byte, 1) != 1)
+    if ((revents & PTOS_POLLIN) &&
+        trap_1_wlll(GEMDOS_FREAD32, fd, 1, (long)(uintptr_t)&result->byte) != 1)
         result->byte = 0;
 }
 
@@ -57,8 +76,8 @@ static void message_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *outpu
                      output->message.size == sizeof(record) &&
                      memcmp(message, record, sizeof(record)) == 0 &&
                      aes_loop_unwatch(result->loop, result->fd) &&
-                     close(result->fd) == 0 &&
-                     Fforce(result->fd, result->replacement_fd) == 0 &&
+                     close32(result->fd) == 0 &&
+                     trap_1_wll(GEMDOS_FFORCE32, result->fd, result->replacement_fd) == 0 &&
                      aes_loop_watch(result->loop, result->fd, PTOS_POLLIN,
                                     pipe_event, result->replacement);
     } else {
@@ -72,15 +91,15 @@ static bool check_wait(void)
     AESGLOBAL aes = {0};
     struct EVNT_MULTI_OPTS options = {.milliseconds = 0};
     enum { HIGH_FD = 40000 };
-    gemdos_fd_t first[2], second[2], ended[2], next[2];
+    int32_t first[2], second[2], ended[2], next[2];
     IoResult old = {0}, replacement = {0}, incoming = {0}, hung_up = {0}, invalid = {0};
 
     short id = mt_appl_init(&aes);
     VERIFY(id >= 0);
     AesLoop *loop = aes_loop_create(&aes);
     VERIFY(loop);
-    VERIFY(Fpipe(first) == 0 && Fpipe(second) == 0 && Fpipe(ended) == 0 && Fpipe(next) == 0);
-    VERIFY(Fforce(HIGH_FD, first[0]) == 0 && close(first[0]) == 0);
+    VERIFY(pipe32(first) == 0 && pipe32(second) == 0 && pipe32(ended) == 0 && pipe32(next) == 0);
+    VERIFY(trap_1_wll(GEMDOS_FFORCE32, HIGH_FD, first[0]) == 0 && close32(first[0]) == 0);
 
     MessageResult messages = {.loop = loop, .fd = HIGH_FD, .replacement_fd = next[0],
                               .replacement = &replacement};
@@ -88,10 +107,10 @@ static bool check_wait(void)
     VERIFY(aes_loop_watch(loop, second[0], 0, pipe_event, &incoming));
     VERIFY(aes_loop_set_events(loop, second[0], PTOS_POLLIN));
     VERIFY(aes_loop_watch(loop, ended[0], 0, pipe_event, &hung_up));
-    VERIFY(close(ended[1]) == 0);
+    VERIFY(close32(ended[1]) == 0);
     VERIFY(aes_loop_watch(loop, ended[1], 0, pipe_event, &invalid));
-    VERIFY(write(first[1], "A", 1) == 1 && write(second[1], "B", 1) == 1 &&
-           write(next[1], "C", 1) == 1);
+    VERIFY(write_byte(first[1], 'A') == 1 && write_byte(second[1], 'B') == 1 &&
+           write_byte(next[1], 'C') == 1);
 
     for (size_t i = 0; i < sizeof(record); ++i)
         record[i] = (uint8_t)i;
@@ -110,15 +129,15 @@ static bool check_wait(void)
     VERIFY(messages.calls == 2 && messages.ok && replacement.calls == 1 &&
            replacement.fd == HIGH_FD && replacement.byte == 'C');
     VERIFY(aes_loop_step(loop, MU_MESAG | MU_TIMER, &options, NULL, NULL) == MU_TIMER);
-    VERIFY(write(next[1], "D", 1) == 1);
+    VERIFY(write_byte(next[1], 'D') == 1);
     VERIFY(aes_loop_step(loop, MU_MESAG, NULL, NULL, NULL) == MU_IO);
     VERIFY(replacement.calls == 2 && replacement.byte == 'D');
     VERIFY(aes_loop_unwatch(loop, HIGH_FD) && aes_loop_unwatch(loop, second[0]));
     VERIFY(aes_loop_step(loop, MU_TIMER | MU_IO, &options, NULL, NULL) == MU_TIMER);
 
-    VERIFY(close(HIGH_FD) == 0 && close(first[1]) == 0);
-    VERIFY(close(next[0]) == 0 && close(next[1]) == 0);
-    VERIFY(close(second[0]) == 0 && close(second[1]) == 0 && close(ended[0]) == 0);
+    VERIFY(close32(HIGH_FD) == 0 && close32(first[1]) == 0);
+    VERIFY(close32(next[0]) == 0 && close32(next[1]) == 0);
+    VERIFY(close32(second[0]) == 0 && close32(second[1]) == 0 && close32(ended[0]) == 0);
     aes_loop_destroy(loop);
     VERIFY(mt_appl_exit(&aes));
     return true;
