@@ -5,9 +5,10 @@ pt/Term is a native AES terminal emulator in development for pTOS.
 
 ## Build and stage
 
-CI builds on Ubuntu 24.04 amd64 with the same SDK release and package
-checksums as [pTOS CI](https://github.com/kelihlodversson/pTOS/blob/4eebafafa1ec929fd67daaecdbf13ea1a2fb64fb/tools/ptos-toolchain.sha256).
-The pin lives in [`tools/ptos-toolchain.sha256`](tools/ptos-toolchain.sha256).
+CI builds on Ubuntu 24.04 amd64 with the
+[pTOS SDK 1.0.6 release](https://github.com/kelihlodversson/pTOS-toolchain/releases/tag/v1.0.6)
+for its native 32-bit descriptor bindings. The version and package
+checksums live in [`tools/ptos-toolchain.sha256`](tools/ptos-toolchain.sha256).
 On Ubuntu 24.04 amd64 with GNU Make, Python 3 and curl installed, install the
 pinned compiler SDK for your target.
 
