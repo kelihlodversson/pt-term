@@ -67,11 +67,12 @@ jobs:
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
-      - name: Run the staged program and resource in the pTOS ARM guest
+      - name: Smoke-test native AES and MU_IO in the pTOS ARM guest
         if: matrix.target == 'arm'
         run: |
           sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools
-          python3 tests/smoke-qemu.py build/ptos-sdk-source dist/arm
+          make TARGET=arm build/arm/TESTAES.PRG
+          python3 tests/smoke-qemu.py build/ptos-sdk-source dist/arm build/arm/TESTAES.PRG
       - name: Upload the QEMU console log
         if: always() && matrix.target == 'arm'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

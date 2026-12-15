@@ -10,7 +10,7 @@ import tempfile
 import time
 
 
-PROBE_LINE = b"pt/Term SDK build probe"
+PROBE_LINE = b"pt/Term AES+MU_IO probe passed"
 BOOT_TIMEOUT = 60
 
 
@@ -29,6 +29,8 @@ def check_console(command, log):
                         message = line.rstrip(b"\r")
                         if message == PROBE_LINE:
                             return
+                        if message.startswith(b"pt/Term AES+MU_IO probe failed"):
+                            raise RuntimeError(message.decode(errors="replace"))
                         if message == b"System halted!":
                             raise RuntimeError("pTOS halted before the probe ran")
                     if status is not None:
@@ -45,9 +47,10 @@ def check_console(command, log):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the ARM build probe in a pTOS guest.")
+    parser = argparse.ArgumentParser(description="Run the ARM AES and MU_IO probe in a pTOS guest.")
     parser.add_argument("ptos", type=Path, help="pTOS checkout with virt-arm.elf built")
     parser.add_argument("package", type=Path, help="staged ARM pt/Term package")
+    parser.add_argument("probe", type=Path, help="native TESTAES.PRG executable")
     parser.add_argument("--log", type=Path, default=Path("build/qemu/serial.log"))
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -62,13 +65,17 @@ def main():
             auto = disk.parent / "AUTO"
             auto.mkdir()
             # pTOS launches .PRG entries in AUTO and identifies ELF by its header.
-            shutil.copy(args.package / "PTTERM.PRG", auto)
+            shutil.copyfile(args.probe, auto / "TESTAES.PRG")
             shutil.copyfile(args.package / "PTTERM.RSC", auto / "PTTERM.RSC")
+            program = disk.parent / "PTTERM"
+            program.mkdir()
+            for filename in ("PTTERM.PRG", "PTTERM.RSC"):
+                shutil.copyfile(args.package / filename, program / filename)
             # Install the platform runtime on the guest disk, outside the app package.
             gems = disk.parent / "GEMSYS"
             shutil.copytree(args.ptos / "obj/ldso/runtime/GEMSYS", gems)
             subprocess.run(
-                ["sh", args.ptos / "tools/mkhdisk.sh", disk, "33554432", auto, gems],
+                ["sh", args.ptos / "tools/mkhdisk.sh", disk, "33554432", auto, program, gems],
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,

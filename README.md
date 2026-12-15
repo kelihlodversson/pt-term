@@ -1,8 +1,7 @@
 # pt/Term
 
-pt/Term is a native AES terminal emulator in development for pTOS. The
-current build probe starts AES, queries VDI, loads its GEM dialog and
-exercises the terminal model and its reply queue.
+pt/Term is a native AES terminal emulator in development for pTOS.
+`PTTERM.PRG` opens a GEM window with an About dialog and a File menu.
 
 ## Build and stage
 
@@ -84,11 +83,19 @@ The host tests cover simultaneous sessions, canonical and raw input,
 SIGWINCH, Ctrl-C and Ctrl-Z, launch failures, hangup, final output, and a
 descriptor above 32767 on Linux when the host limit permits it.
 
-`PTTERM.PRG` currently runs the GEM and terminal-model probe. Native PTY
-sessions depend on [pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178)
-for controlling terminals and job control. They also need the public pt/libc
-PTY allocation and child lifecycle interfaces. The native SDK build leaves
-the host POSIX backend out until those interfaces are available.
+Native PTY sessions depend on controlling terminals and job control in
+[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178) and the
+public pt/libc PTY allocation and child lifecycle interfaces.
+
+## AES event loop
+
+The application consumes complete AES messages and dispatches input and
+descriptor readiness from one native `evnt_multi` call. Session code can
+register a 32-bit descriptor with `aes_loop_watch`, change its poll
+interests with `aes_loop_set_events`, and remove it before closing with
+`aes_loop_unwatch`. The I/O callback receives all returned poll bits,
+including error, hangup and invalid descriptor. It should perform bounded
+nonblocking work. The native application waits without a timer when idle.
 
 ### Run
 
@@ -98,17 +105,20 @@ runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM
 
 ## QEMU smoke test
 
-The ARM job starts the staged ELF and GEM resource in a pTOS
-`virt-arm-desktop` guest. The boot disk holds the platform runtime in
-`GEMSYS` and the staged program and resource side by side in `AUTO`.
-The test waits for the probe's output and uploads `build/qemu/serial.log`.
+The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
+The test exercises simultaneous AES messages and pipe I/O, hangup, a
+reused descriptor numbered 40000, menu dispatch and window resize. It also
+launches the staged `PTTERM.PRG` with its resource and checks that an AES
+close message exits successfully. The boot disk holds the platform runtime
+in `GEMSYS`. CI uploads `build/qemu/serial.log`.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
 mtools installed, run:
 
 ```sh
 make -C "$PTOS" -j2 virt-arm.elf
-python3 tests/smoke-qemu.py "$PTOS" dist/arm
+make TARGET=arm stage build/arm/TESTAES.PRG
+python3 tests/smoke-qemu.py "$PTOS" dist/arm build/arm/TESTAES.PRG
 ```
 
 The [project roadmap](https://github.com/kelihlodversson/pt-term/issues/1)

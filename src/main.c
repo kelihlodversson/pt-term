@@ -7,34 +7,9 @@
 #include "terminal.h"
 
 #ifdef PTTERM_NATIVE_GEM
-#include <libaes.h>
-#include <libvdi_display.h>
+#include <errno.h>
 
-static const char *check_gem(void)
-{
-    AESGLOBAL aes = {0};
-    VDI_DISPLAY_METRICS display;
-    OBJECT *dialog = NULL;
-    const char *error = NULL;
-
-    if (mt_appl_init(&aes) < 0)
-        return "could not initialize AES";
-
-    if (vdi_display_metrics(&display) != 0)
-        error = "could not query the VDI display";
-    else if (!mt_rsrc_load("PTTERM.RSC", &aes))
-        error = "could not load PTTERM.RSC";
-    else {
-        if (!mt_rsrc_gaddr(R_TREE, 0, &dialog, &aes) || !dialog || dialog->ob_type != G_BOX)
-            error = "could not find the pt/Term dialog";
-        if (!mt_rsrc_free(&aes) && !error)
-            error = "could not release PTTERM.RSC";
-    }
-
-    if (!mt_appl_exit(&aes) && !error)
-        error = "could not exit AES";
-    return error;
-}
+#include "aes_app.h"
 #endif
 
 static bool check_terminal(void)
@@ -58,17 +33,30 @@ static bool check_terminal(void)
 
 int main(void)
 {
-#ifdef PTTERM_NATIVE_GEM
-    const char *error = check_gem();
-
-    if (error) {
-        fprintf(stderr, "pt/Term: %s\n", error);
-        return EXIT_FAILURE;
-    }
-#endif
     if (!check_terminal()) {
         fputs("pt/Term: terminal engine check failed\n", stderr);
         return EXIT_FAILURE;
     }
+#ifdef PTTERM_NATIVE_GEM
+    AesApp app;
+    const char *error = aes_app_open(&app);
+    int status = EXIT_SUCCESS;
+
+    if (error) {
+        fprintf(stderr, "pt/Term: %s\n", error);
+        status = EXIT_FAILURE;
+    }
+    while (app.running) {
+        int32_t events = aes_app_step(&app, -1);
+        if (events < 0 && events != -EINTR) {
+            fprintf(stderr, "pt/Term: AES event wait failed (%ld)\n", (long)events);
+            status = EXIT_FAILURE;
+            break;
+        }
+    }
+    aes_app_close(&app);
+    return status;
+#else
     return puts("pt/Term SDK build probe") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
+#endif
 }

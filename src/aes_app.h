@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+#ifndef PTTERM_AES_APP_H
+#define PTTERM_AES_APP_H
+
+#include "aes_loop.h"
+
+typedef struct {
+    AESGLOBAL aes;
+    AesLoop *loop;
+    OBJECT *menu;
+    OBJECT *about;
+    short id;
+    short window;
+    bool resource_loaded;
+    bool menu_installed;
+    bool window_open;
+    bool running;
+    bool show_about;
+    bool button_down;
+} AesApp;
+
+/* Returns a startup error string, or NULL on success. */
+const char *aes_app_open(AesApp *app);
+int32_t aes_app_step(AesApp *app, int64_t milliseconds);
+void aes_app_close(AesApp *app);
+
+#endif

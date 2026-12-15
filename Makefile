@@ -42,6 +42,8 @@ VTERM_HEADERS := -I"$(VTERM_SOURCE)/include"
 VTERM_FLAGS := -std=c99 -O2 $(VTERM_HEADERS)
 
 SOURCES := src/main.c src/terminal.c
+AES_SOURCES := src/aes_app.c src/aes_loop.c
+AES_HEADERS := src/aes_app.h src/aes_loop.h
 GEM_LIB := $(GEM_SDK)/lib
 GEM_HEADERS := -isystem "$(GEM_SDK)/include"
 GEM_CRT := $(GEM_LIB)/elfcrt0.o
@@ -49,6 +51,7 @@ GEM_INPUTS := $(GEM_CRT) $(addprefix $(GEM_LIB)/,libaes.so libvdi.so libc.so) \
               $(wildcard $(GEM_SDK)/include/*.h)
 RESOURCE := build/resources/PTTERM.RSC
 NATIVE_PROGRAM := build/$(TARGET)/PTTERM.PRG
+NATIVE_AES_TEST := build/$(TARGET)/TESTAES.PRG
 HOST_PROGRAM := build/host/pt-term
 HOST_TEST := build/host/test-terminal
 HOST_PTY_TEST := build/host/test-pty
@@ -69,14 +72,17 @@ build/host/vterm/%.o: $(VTERM_READY)
 	mkdir -p "$(@D)"
 	$(HOST_CC) $(HOST_CFLAGS) $(VTERM_FLAGS) -c "$(VTERM_SOURCE)/src/$*.c" -o "$@"
 
-$(NATIVE_PROGRAM): $(SOURCES) src/terminal.h $(VTERM_NATIVE) $(GEM_INPUTS) Makefile
+$(NATIVE_PROGRAM): $(SOURCES) src/terminal.h $(VTERM_NATIVE)
+$(NATIVE_AES_TEST): tests/aes-native.c
+
+$(NATIVE_PROGRAM) $(NATIVE_AES_TEST): $(AES_SOURCES) $(AES_HEADERS) $(GEM_INPUTS) Makefile
 	mkdir -p "$(@D)"
 	$(TARGET_CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $(ABI_$(TARGET)) \
-	    $(GEM_HEADERS) $(VTERM_HEADERS) -fPIC -DPTTERM_NATIVE_GEM \
+	    $(GEM_HEADERS) $(VTERM_HEADERS) -Isrc -fPIC -DPTTERM_NATIVE_GEM \
 	    $(LDFLAGS) $(ELF_$(TARGET)) -nostdlib -no-pie \
 	    -Wl,--hash-style=sysv,-z,now,-e,_start,-z,noexecstack,--dynamic-linker,$(INTERPRETER) \
 	    -L"$(GEM_LIB)" -Wl,-rpath-link,"$(GEM_LIB)" \
-	    -o "$@" "$(GEM_CRT)" $(SOURCES) $(VTERM_NATIVE) -laes -lvdi -lc -lgcc $(LDLIBS)
+	    -o "$@" "$(GEM_CRT)" $(filter-out $(GEM_CRT),$(filter %.c %.o,$^)) -laes -lvdi -lc -lgcc $(LDLIBS)
 
 $(GEM_CRT) $(GEM_LIB)/libaes.so $(GEM_LIB)/libvdi.so $(GEM_LIB)/libc.so:
 	@echo "Missing $@. Set GEM_SDK to an installed pTOS GEM development prefix." >&2
