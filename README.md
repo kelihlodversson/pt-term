@@ -63,7 +63,7 @@ written to the PTY. Queue overflow fails the session and preserves bytes
 already queued. Grid size is capped at 200 rows, 256 columns and 32,768 cells.
 The model exposes screen cells, cursor, palette and completed titles, and
 forwards damage, moves, bell, resize, terminal properties and scrollback hooks.
-The application will supply scrollback storage and rendering.
+The model exposes hooks for future scrollback storage.
 
 `make test` covers split text and control input, Unicode widths and combining
 marks, colors, alternate screen, resize, scrollback callbacks, generated
@@ -105,6 +105,20 @@ interests with `aes_loop_set_events`, and remove it before closing with
 including error, hangup and invalid descriptor. It should perform bounded
 nonblocking work. The native application waits without a timer when idle.
 
+## Terminal display
+
+pt/Term draws into the AES window's retained back buffer with a virtual
+VDI workstation. Window resize recalculates the cell grid and the PTY
+window size. Incoming PTY output repaints the affected rows in one update,
+including the old and new cursor positions. Scrolls repaint from the model.
+The display uses libvterm's default, indexed and RGB colors and draws bold,
+underline, reverse, conceal and strike attributes. The cursor is a steady bar.
+
+The built-in pTOS bitmap font supplies the fixed-width glyphs. Unicode
+characters outside its repertoire use the font's replacement glyph. Wide
+characters reserve their terminal cells. Combining marks stay in the model
+until the renderer supports a font with combining glyphs.
+
 ### Run
 
 Copy the program and resource into the same directory on a pTOS volume.
@@ -116,7 +130,8 @@ runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM
 The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
 The test exercises simultaneous AES messages and pipe I/O, hangup, a
 reused descriptor numbered 40000, menu dispatch and window resize. With a
-real PTY pair it checks slave-to-libvterm output, master-to-slave keyboard
+real PTY pair it checks glyph and color pixels in the AES back buffer,
+master-to-slave keyboard
 bytes and cursor replies, and final output after hangup. It also launches
 the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
 through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime

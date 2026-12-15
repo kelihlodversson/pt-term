@@ -8,9 +8,6 @@
 #include <string.h>
 
 enum {
-    MAX_ROWS = 200,
-    MAX_COLS = 256,
-    MAX_CELLS = 32768,
     MAX_ENGINE_BYTES = 8 * 1024 * 1024,
     FEED_CHUNK = 4096,
     OUTPUT_CAPACITY = 4096,
@@ -51,8 +48,8 @@ struct Terminal {
 
 static bool valid_size(int rows, int cols)
 {
-    return rows >= 1 && rows <= MAX_ROWS && cols >= 2 && cols <= MAX_COLS &&
-           rows * cols <= MAX_CELLS;
+    return rows >= 1 && rows <= TERMINAL_MAX_ROWS && cols >= 2 && cols <= TERMINAL_MAX_COLS &&
+           rows * cols <= TERMINAL_MAX_CELLS;
 }
 
 static void *allocate_block(size_t size, void *user)

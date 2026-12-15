@@ -3,12 +3,14 @@
 #define PTTERM_AES_APP_H
 
 #include "native_pty.h"
+#include "vdi_terminal.h"
 
 typedef struct {
     AESGLOBAL aes;
     AesLoop *loop;
     Terminal *terminal;
     NativePty *pty;
+    VdiTerminal view;
     char title[48];
     OBJECT *menu;
     OBJECT *about;
@@ -21,6 +23,7 @@ typedef struct {
     bool running;
     bool show_about;
     bool button_down;
+    bool layout_failed;
 } AesApp;
 
 /* Returns a startup error string, or NULL on success. */

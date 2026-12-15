@@ -14,6 +14,7 @@ void native_pty_close(NativePty *pty);
 const char *native_pty_slave_path(const NativePty *pty);
 bool native_pty_active(const NativePty *pty);
 int32_t native_pty_error(const NativePty *pty);
+bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols);
 void native_pty_key(NativePty *pty, uint8_t character);
 
 #endif

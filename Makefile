@@ -42,8 +42,8 @@ VTERM_HEADERS := -I"$(VTERM_SOURCE)/include"
 VTERM_FLAGS := -std=c99 -O2 $(VTERM_HEADERS)
 
 SOURCES := src/main.c src/terminal.c
-AES_SOURCES := src/aes_app.c src/aes_loop.c src/native_pty.c
-AES_HEADERS := src/aes_app.h src/aes_loop.h src/native_pty.h src/terminal.h
+AES_SOURCES := src/aes_app.c src/aes_loop.c src/native_pty.c src/vdi_terminal.c
+AES_HEADERS := src/aes_app.h src/aes_loop.h src/native_pty.h src/terminal.h src/vdi_terminal.h
 GEM_LIB := $(GEM_SDK)/lib
 GEM_HEADERS := -isystem "$(GEM_SDK)/include"
 GEM_CRT := $(GEM_LIB)/elfcrt0.o

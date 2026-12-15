@@ -67,6 +67,12 @@ static void test_text_and_color(void)
     feed(terminal, "\x1b[3;4H\x80!");
     CHECK(cell(terminal, 2, 3).chars[0] == 0xfffd);
     CHECK(cell(terminal, 2, 4).chars[0] == '!');
+
+    feed(terminal, "\x1b[4;1Hx\xc3");
+    feed(terminal, "\xb8!");
+    CHECK(cell(terminal, 3, 0).chars[0] == 'x');
+    CHECK(cell(terminal, 3, 1).chars[0] == 0x00f8);
+    CHECK(cell(terminal, 3, 2).chars[0] == '!');
     terminal_destroy(terminal);
 }
 

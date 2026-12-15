@@ -153,7 +153,19 @@
  }
 
  static void set_col_tabstop(VTermState *state, int col)
-@@ -322,12 +309,10 @@
+@@ -274,6 +261,11 @@
+     !(bytes[eaten] & 0x80) ? &state->encoding[state->gl_set] :
+     state->vt->mode.utf8   ? &state->encoding_utf8 :
+                              &state->encoding[state->gr_set];
+
++  /* A chunk can start in GL with ASCII and end mid-UTF-8 sequence.
++   * Resume in the same decoder when the next chunk starts high-bit. */
++  if(encoding->enc == state->encoding_utf8.enc)
++    encoding = &state->encoding_utf8;
++
+   (*encoding->enc->decode)(encoding->enc, encoding->data,
+       codepoints, &npoints, state->gsingle_set ? 1 : maxpoints,
+@@ -322,12 +314,10 @@
 
        /* Add extra ones */
        while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
@@ -169,7 +181,7 @@
        state->combine_chars[saved_i] = 0;
 
  #ifdef DEBUG_GLYPH_COMBINE
-@@ -411,13 +396,8 @@
+@@ -411,13 +401,8 @@
        /* End of the buffer. Save the chars in case we have to combine with
         * more on the next call */
        int save_i;

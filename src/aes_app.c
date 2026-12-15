@@ -2,34 +2,32 @@
 
 #include <stdio.h>
 
+#include <gemerror.h>
 #include <libvdi_display.h>
 
 #include "aes_app.h"
 
 /* Tree and object indexes in resources/build-rsc.py. */
 enum { ABOUT_TREE, MENU_TREE };
-enum { INITIAL_ROWS = 24, INITIAL_COLS = 80 };
+enum { WINDOW_KIND = NAME | CLOSER | FULLER | MOVER | SIZER };
 enum { ABOUT_OK = 3, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9 };
 
-static void redraw(AesApp *app, const GRECT *clip)
+static bool layout_terminal(AesApp *app)
 {
-    AES_WINDOW_SCOPE scope = {0};
     GRECT work;
-    OBJECT background = {
-        .ob_next = -1, .ob_head = -1, .ob_tail = -1,
-        .ob_type = G_BOX, .ob_flags = OF_LASTOB, .ob_spec.index = 0x1170,
-    };
+    if (!mt_wind_get_grect(app->window, WF_WORKXYWH, &work, &app->aes))
+        return false;
+    if (!vdi_terminal_layout(&app->view, &work) || !app->terminal)
+        return true;
+    return terminal_resize(app->terminal, app->view.rows, app->view.cols) &&
+           native_pty_resize(app->pty, app->view.rows, app->view.cols);
+}
 
-    if (!mt_wind_get_grect(app->window, WF_WORKXYWH, &work, &app->aes) ||
-        !mt_wind_draw_begin(app->window, &scope, &app->aes))
-        return;
-
-    background.ob_x = work.g_x;
-    background.ob_y = work.g_y;
-    background.ob_width = work.g_w;
-    background.ob_height = work.g_h;
-    mt_objc_draw(&background, 0, 0, clip->g_x, clip->g_y, clip->g_w, clip->g_h, &app->aes);
-    mt_wind_draw_end(&scope, &app->aes);
+static void set_window_bounds(AesApp *app, const GRECT *bounds)
+{
+    if (mt_wind_set_grect(app->window, WF_CURRXYWH, bounds, &app->aes) &&
+        !layout_terminal(app))
+        app->layout_failed = true;
 }
 
 static bool dial_about(AesApp *app, short mode)
@@ -94,7 +92,7 @@ static void toggle_full(AesApp *app)
         current.g_w == full.g_w && current.g_h == full.g_h &&
         !mt_wind_get_grect(app->window, WF_PREVXYWH, &full, &app->aes))
         return;
-    mt_wind_set_grect(app->window, WF_CURRXYWH, &full, &app->aes);
+    set_window_bounds(app, &full);
 }
 
 static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
@@ -129,11 +127,11 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
     GRECT rect = {words[4], words[5], words[6], words[7]};
     switch (info->name) {
     case WM_REDRAW:
-        redraw(app, &rect);
+        app->view.repaint_all = true;
         break;
     case WM_MOVED:
     case WM_SIZED:
-        mt_wind_set_grect(app->window, WF_CURRXYWH, &rect, &app->aes);
+        set_window_bounds(app, &rect);
         break;
     case WM_FULLED:
         toggle_full(app);
@@ -172,7 +170,7 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
 
 const char *aes_app_open(AesApp *app)
 {
-    GRECT desktop;
+    GRECT desktop, work;
     VDI_DISPLAY_METRICS display;
 
     *app = (AesApp){.window = -1};
@@ -185,14 +183,6 @@ const char *aes_app_open(AesApp *app)
     app->loop = aes_loop_create(&app->aes);
     if (!app->loop)
         return "could not allocate the AES event loop";
-    app->terminal = terminal_create(INITIAL_ROWS, INITIAL_COLS, NULL, NULL);
-    if (!app->terminal)
-        return "could not create the terminal model";
-    app->pty = native_pty_open(app->loop, app->terminal, INITIAL_ROWS, INITIAL_COLS);
-    if (!app->pty)
-        return "could not open a native PTY at V:/dev/ptmx";
-    snprintf(app->title, sizeof(app->title), "pt/Term - %s", native_pty_slave_path(app->pty));
-
     if (!mt_rsrc_load("PTTERM.RSC", &app->aes))
         return "could not load PTTERM.RSC";
     app->resource_loaded = true;
@@ -203,17 +193,31 @@ const char *aes_app_open(AesApp *app)
         return "could not install the pt/Term menu";
     app->menu_installed = true;
 
-    if (vdi_display_metrics(&display) != 0 || !mt_graf_surface_handle(&app->aes) ||
+    if (vdi_display_metrics(&display) != 0 || !vdi_terminal_open(&app->view, &app->aes) ||
         !mt_wind_get_grect(0, WF_WORKXYWH, &desktop, &app->aes))
         return "could not query the GEM desktop";
 
     GRECT bounds = {desktop.g_x + desktop.g_w / 8, desktop.g_y + desktop.g_h / 8,
                     desktop.g_w * 3 / 4, desktop.g_h * 3 / 4};
-    app->window = mt_wind_create_grect(NAME | CLOSER | FULLER | MOVER | SIZER, &desktop, &app->aes);
-    if (app->window < 0 || !mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes) ||
+    app->window = mt_wind_create_grect(WINDOW_KIND, &desktop, &app->aes);
+    if (app->window < 0 || !mt_wind_calc_grect(WC_WORK, WINDOW_KIND, &bounds, &work, &app->aes))
+        return "could not calculate the terminal work area";
+    vdi_terminal_layout(&app->view, &work);
+    app->terminal = terminal_create(app->view.rows, app->view.cols, &vdi_terminal_callbacks, &app->view);
+    if (!app->terminal)
+        return "could not create the terminal model";
+    app->pty = native_pty_open(app->loop, app->terminal, app->view.rows, app->view.cols);
+    if (!app->pty)
+        return "could not open a native PTY at V:/dev/ptmx";
+    snprintf(app->title, sizeof(app->title), "pt/Term - %s", native_pty_slave_path(app->pty));
+    if (!mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes) ||
         !mt_wind_open_grect(app->window, &bounds, &app->aes))
         return "could not open the pt/Term window";
     app->window_open = true;
+    if (!layout_terminal(app))
+        return "could not query the terminal work area";
+    vdi_terminal_draw(&app->view, app->terminal, app->window, &app->aes);
+
     app->running = true;
     return NULL;
 }
@@ -233,6 +237,10 @@ int32_t aes_app_step(AesApp *app, int64_t milliseconds)
         snprintf(app->title, sizeof(app->title), "pt/Term - %s", status);
         mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes);
     }
+    if (app->layout_failed)
+        return EGENRL;
+    if (app->running && !app->show_about)
+        vdi_terminal_draw(&app->view, app->terminal, app->window, &app->aes);
     return ready;
 }
 
@@ -253,6 +261,7 @@ void aes_app_close(AesApp *app)
         terminal_destroy(app->terminal);
     if (app->loop)
         aes_loop_destroy(app->loop);
+    vdi_terminal_close(&app->view);
     if (app->id >= 0)
         mt_appl_exit(&app->aes);
 }

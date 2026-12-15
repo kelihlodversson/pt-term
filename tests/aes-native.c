@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <gemerror.h>
+#include <libvdi_driver.h>
 #include <pty_abi.h>
 
 #include "aes_app.h"
@@ -168,9 +169,44 @@ static bool set_raw(gemdos_fd_t slave)
     return Fcntl(slave, (long)(uintptr_t)&term, PTOS_TCSETS) == 0;
 }
 
+static short window_pixel(short handle, short x, short y)
+{
+    short control[VDI_CNTRLMAX] = {105, 1, 0, 0, 0, 0, handle};
+    short points[] = {x, y}, pens[2];
+    VDIPB pb = {control, NULL, points, pens, NULL};
+
+    return vdi_call(&pb) == 0 && control[4] == 2 ? pens[1] : -1;
+}
+
+static bool check_drawn_cells(AesApp *app)
+{
+    GRECT work;
+    AES_WINDOW_SCOPE scope = {0};
+
+    VERIFY(mt_wind_get_grect(app->window, WF_WORKXYWH, &work, &app->aes));
+    VERIFY(mt_wind_draw_begin(app->window, &scope, &app->aes));
+    int x = work.g_x + VDI_TERMINAL_PADDING, y = work.g_y + VDI_TERMINAL_PADDING;
+    short background = window_pixel(app->view.handle, work.g_x + 1, work.g_y + 1);
+    short colored = window_pixel(app->view.handle, x + app->view.cell_width + 1, y + 1);
+    int ink = 0;
+    bool readable = true;
+
+    for (int dy = 0; dy < app->view.cell_height; ++dy) {
+        for (int dx = 0; dx < app->view.cell_width; ++dx) {
+            short pen = window_pixel(app->view.handle, x + dx, y + dy);
+            readable = readable && pen >= 0;
+            ink += pen != background;
+        }
+    }
+    VERIFY(mt_wind_draw_end(&scope, &app->aes));
+    VERIFY(readable && background >= 0 && colored >= 0 && colored != background);
+    VERIFY(ink > 0 && ink < app->view.cell_width * app->view.cell_height);
+    return true;
+}
+
 static bool check_native_pty(AesApp *app)
 {
-    static const char query[] = "A\x1b[6n";
+    static const char query[] = "A\x1b[48;2;15;60;220m \x1b[0m\x1b[1;2H\x1b[6n";
     struct ptos_winsize winsize;
     VTermScreenCell cell;
     char final_output[1100] = {0};
@@ -179,7 +215,7 @@ static bool check_native_pty(AesApp *app)
     gemdos_fd_t slave = Fopen(path, O_RDWR | O_NONBLOCK);
     VERIFY(slave >= 0);
     VERIFY(Fcntl(slave, (long)(uintptr_t)&winsize, PTOS_TIOCGWINSZ) == 0 &&
-           winsize.rows == 24 && winsize.cols == 80);
+           winsize.rows == app->view.rows && winsize.cols == app->view.cols);
     VERIFY(set_raw(slave));
 
     VERIFY(Fwrite(slave, sizeof(query) - 1, query) == sizeof(query) - 1);
@@ -187,6 +223,13 @@ static bool check_native_pty(AesApp *app)
     VERIFY(events >= 0 && (events & MU_IO));
     VERIFY(terminal_cell(app->terminal, (VTermPos){0, 0}, &cell) && cell.chars[0] == 'A');
     VERIFY(expect_pty_output(app, slave, "\x1b[1;2R"));
+
+    VERIFY(check_drawn_cells(app));
+
+    VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, 3, 8}));
+    for (int i = 0; i < 16 && !app->show_about; ++i)
+        VERIFY(aes_app_step(app, 0) >= 0);
+    VERIFY(app->show_about && (app->about[0].ob_state & OS_OUTLINED));
 
     native_pty_key(app->pty, 'q');
     VERIFY(expect_pty_output(app, slave, "q"));
@@ -241,10 +284,6 @@ static bool check_app(AesApp *app)
     VERIFY(send_words(&app->aes, app->id, toggle) && expect_window(app, &full));
     VERIFY(send_words(&app->aes, app->id, toggle) && expect_window(app, &bounds));
 
-    VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, 3, 8}));
-    for (int i = 0; i < 16 && !app->show_about; ++i)
-        VERIFY(aes_app_step(app, 0) >= 0);
-    VERIFY(app->show_about && (app->about[0].ob_state & OS_OUTLINED));
     VERIFY(check_native_pty(app));
     VERIFY(app->show_about);
 
