@@ -84,9 +84,16 @@ The host tests cover simultaneous sessions, canonical and raw input,
 SIGWINCH, Ctrl-C and Ctrl-Z, launch failures, hangup, final output, and a
 descriptor above 32767 on Linux when the host limit permits it.
 
-Native PTY sessions depend on controlling terminals and job control in
-[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178) and the
-public pt/libc PTY allocation and child lifecycle interfaces.
+On pTOS, pt/Term allocates a Unix98 PTY from `V:/dev/ptmx` and shows the
+unlocked slave path (`V:/dev/pts/<n>`) in the window title. A program can
+open that endpoint directly or use it for standard I/O. pt/Term feeds
+slave output into libvterm and sends ASCII keyboard input and libvterm
+replies back to the slave. The backend watches the nonblocking master
+through `MU_IO` and drains final output before closing after hangup.
+
+Starting shells with controlling terminals and job control depends on
+[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178). The native
+app currently exposes the slave for an external peer.
 
 ## AES event loop
 
@@ -108,9 +115,11 @@ runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM
 
 The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
 The test exercises simultaneous AES messages and pipe I/O, hangup, a
-reused descriptor numbered 40000, menu dispatch and window resize. It also
-launches the staged `PTTERM.PRG` with its resource and checks that an AES
-close message exits successfully. The boot disk holds the platform runtime
+reused descriptor numbered 40000, menu dispatch and window resize. With a
+real PTY pair it checks slave-to-libvterm output, master-to-slave keyboard
+bytes and cursor replies, and final output after hangup. It also launches
+the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
+through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime
 in `GEMSYS`. CI uploads `build/qemu/serial.log`.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and

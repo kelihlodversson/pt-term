@@ -67,7 +67,7 @@ jobs:
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
-      - name: Smoke-test native AES and MU_IO in the pTOS ARM guest
+      - name: Smoke-test native AES, MU_IO and PTY I/O in the pTOS ARM guest
         if: matrix.target == 'arm'
         run: |
           sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools

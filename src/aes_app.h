@@ -2,11 +2,14 @@
 #ifndef PTTERM_AES_APP_H
 #define PTTERM_AES_APP_H
 
-#include "aes_loop.h"
+#include "native_pty.h"
 
 typedef struct {
     AESGLOBAL aes;
     AesLoop *loop;
+    Terminal *terminal;
+    NativePty *pty;
+    char title[48];
     OBJECT *menu;
     OBJECT *about;
     short id;

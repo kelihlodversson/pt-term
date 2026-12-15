@@ -42,8 +42,8 @@ VTERM_HEADERS := -I"$(VTERM_SOURCE)/include"
 VTERM_FLAGS := -std=c99 -O2 $(VTERM_HEADERS)
 
 SOURCES := src/main.c src/terminal.c
-AES_SOURCES := src/aes_app.c src/aes_loop.c
-AES_HEADERS := src/aes_app.h src/aes_loop.h
+AES_SOURCES := src/aes_app.c src/aes_loop.c src/native_pty.c
+AES_HEADERS := src/aes_app.h src/aes_loop.h src/native_pty.h src/terminal.h
 GEM_LIB := $(GEM_SDK)/lib
 GEM_HEADERS := -isystem "$(GEM_SDK)/include"
 GEM_CRT := $(GEM_LIB)/elfcrt0.o
@@ -73,7 +73,7 @@ build/host/vterm/%.o: $(VTERM_READY)
 	$(HOST_CC) $(HOST_CFLAGS) $(VTERM_FLAGS) -c "$(VTERM_SOURCE)/src/$*.c" -o "$@"
 
 $(NATIVE_PROGRAM): $(SOURCES) src/terminal.h $(VTERM_NATIVE)
-$(NATIVE_AES_TEST): tests/aes-native.c
+$(NATIVE_AES_TEST): tests/aes-native.c src/terminal.c $(VTERM_NATIVE)
 
 $(NATIVE_PROGRAM) $(NATIVE_AES_TEST): $(AES_SOURCES) $(AES_HEADERS) $(GEM_INPUTS) Makefile
 	mkdir -p "$(@D)"

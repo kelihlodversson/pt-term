@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
+#include <stdio.h>
+
 #include <libvdi_display.h>
 
 #include "aes_app.h"
 
 /* Tree and object indexes in resources/build-rsc.py. */
 enum { ABOUT_TREE, MENU_TREE };
+enum { INITIAL_ROWS = 24, INITIAL_COLS = 80 };
 enum { ABOUT_OK = 2, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9 };
 
 static void redraw(AesApp *app, const GRECT *damage)
@@ -94,8 +97,13 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
         app_message(app, &output->message, message);
     if (events & MU_BUTTON)
         app->button_down = (output->buttons & LEFT_BUTTON) != 0;
-    if (!app->running || !app->show_about)
+    if (!app->running)
         return;
+    if (!app->show_about) {
+        if ((events & MU_KEYBD) && (output->key & 0xff) > 0 && (output->key & 0xff) < 0x80)
+            native_pty_key(app->pty, (uint8_t)output->key);
+        return;
+    }
 
     if (((events & MU_KEYBD) && ((output->key & 0xff) == '\r' || (output->key & 0xff) == 27)) ||
         ((events & MU_BUTTON) && app->button_down &&
@@ -120,6 +128,13 @@ const char *aes_app_open(AesApp *app)
     app->loop = aes_loop_create(&app->aes);
     if (!app->loop)
         return "could not allocate the AES event loop";
+    app->terminal = terminal_create(INITIAL_ROWS, INITIAL_COLS, NULL, NULL);
+    if (!app->terminal)
+        return "could not create the terminal model";
+    app->pty = native_pty_open(app->loop, app->terminal, INITIAL_ROWS, INITIAL_COLS);
+    if (!app->pty)
+        return "could not open a native PTY at V:/dev/ptmx";
+    snprintf(app->title, sizeof(app->title), "pt/Term - %s", native_pty_slave_path(app->pty));
 
     if (!mt_rsrc_load("PTTERM.RSC", &app->aes))
         return "could not load PTTERM.RSC";
@@ -138,7 +153,7 @@ const char *aes_app_open(AesApp *app)
     GRECT bounds = {desktop.g_x + desktop.g_w / 8, desktop.g_y + desktop.g_h / 8,
                     desktop.g_w * 3 / 4, desktop.g_h * 3 / 4};
     app->window = mt_wind_create_grect(NAME | CLOSER | MOVER | SIZER, &desktop, &app->aes);
-    if (app->window < 0 || !mt_wind_set_ptr(app->window, WF_NAME, "pt/Term", &app->aes) ||
+    if (app->window < 0 || !mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes) ||
         !mt_wind_open_grect(app->window, &bounds, &app->aes))
         return "could not open the pt/Term window";
     app->window_open = true;
@@ -154,7 +169,14 @@ int32_t aes_app_step(AesApp *app, int64_t milliseconds)
     uint32_t events = MU_MESAG | MU_KEYBD | MU_BUTTON;
     if (milliseconds >= 0)
         events |= MU_TIMER;
-    return aes_loop_step(app->loop, events, &options, app_event, app);
+    bool was_active = native_pty_active(app->pty);
+    int32_t ready = aes_loop_step(app->loop, events, &options, app_event, app);
+    if (was_active && !native_pty_active(app->pty)) {
+        const char *status = native_pty_error(app->pty) ? "PTY I/O error" : "PTY disconnected";
+        snprintf(app->title, sizeof(app->title), "pt/Term - %s", status);
+        mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes);
+    }
+    return ready;
 }
 
 void aes_app_close(AesApp *app)
@@ -167,6 +189,10 @@ void aes_app_close(AesApp *app)
         mt_menu_bar(app->menu, MENU_REMOVE, &app->aes);
     if (app->resource_loaded)
         mt_rsrc_free(&app->aes);
+    if (app->pty)
+        native_pty_close(app->pty);
+    if (app->terminal)
+        terminal_destroy(app->terminal);
     if (app->loop)
         aes_loop_destroy(app->loop);
     if (app->id >= 0)

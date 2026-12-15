@@ -43,7 +43,7 @@ fi
 # Keep the platform development files in the SDK prefix, outside dist/.
 headers=(
     libaes.h aesglobal.h obdefs.h rsdefs.h gemmenu.h fpoll_abi.h gemerror.h
-    mform.h gem_lifecycle.h gem_shelw.h grect.h portab.h
+    mform.h gem_lifecycle.h gem_shelw.h grect.h portab.h pty_abi.h
     libvdi_display.h libvdi_surface.h libvdi_driver.h vdi_linea.h
 )
 install -d "$prefix/include" "$prefix/lib"

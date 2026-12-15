@@ -6,6 +6,9 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <gemerror.h>
+#include <pty_abi.h>
+
 #include "aes_app.h"
 
 #define VERIFY(condition) do { \
@@ -135,6 +138,77 @@ static bool send_words(AESGLOBAL *aes, short peer, const short words[8])
     return mt_appl_write(peer, (uint16_t)words[0], message, sizeof(message), aes) == 0;
 }
 
+static bool expect_pty_output(AesApp *app, gemdos_fd_t slave, const char *expected)
+{
+    char bytes[16];
+    size_t length = strlen(expected);
+    size_t received = 0;
+
+    VERIFY(length <= sizeof(bytes));
+    for (int i = 0; i < 16 && received < length; ++i) {
+        int32_t events = aes_app_step(app, 0);
+        VERIFY(events >= 0);
+        long count = Fread(slave, length - received, bytes + received);
+        VERIFY(count > 0 || count == EAGAIN);
+        if (count > 0)
+            received += (size_t)count;
+    }
+    VERIFY(received == length && !memcmp(bytes, expected, length));
+    return true;
+}
+
+static bool set_raw(gemdos_fd_t slave)
+{
+    struct ptos_termios term;
+
+    VERIFY(Fcntl(slave, (long)(uintptr_t)&term, PTOS_TCGETS) == 0);
+    term.iflag = term.oflag = term.lflag = 0;
+    term.cc[PTOS_PTY_VMIN] = 1;
+    term.cc[PTOS_PTY_VTIME] = 0;
+    return Fcntl(slave, (long)(uintptr_t)&term, PTOS_TCSETS) == 0;
+}
+
+static bool check_native_pty(AesApp *app)
+{
+    static const char query[] = "A\x1b[6n";
+    struct ptos_winsize winsize;
+    VTermScreenCell cell;
+    char final_output[1100] = {0};
+
+    const char *path = native_pty_slave_path(app->pty);
+    gemdos_fd_t slave = Fopen(path, O_RDWR | O_NONBLOCK);
+    VERIFY(slave >= 0);
+    VERIFY(Fcntl(slave, (long)(uintptr_t)&winsize, PTOS_TIOCGWINSZ) == 0 &&
+           winsize.rows == 24 && winsize.cols == 80);
+    VERIFY(set_raw(slave));
+
+    VERIFY(Fwrite(slave, sizeof(query) - 1, query) == sizeof(query) - 1);
+    int32_t events = aes_app_step(app, 0);
+    VERIFY(events >= 0 && (events & MU_IO));
+    VERIFY(terminal_cell(app->terminal, (VTermPos){0, 0}, &cell) && cell.chars[0] == 'A');
+    VERIFY(expect_pty_output(app, slave, "\x1b[1;2R"));
+
+    native_pty_key(app->pty, 'q');
+    VERIFY(expect_pty_output(app, slave, "q"));
+    events = aes_app_step(app, 0);
+    VERIFY(events >= 0 && !(events & MU_IO));
+
+    /* Leave more than one master read pending when the slave closes. */
+    memcpy(final_output + sizeof(final_output) - 3, "\r\nZ", 3);
+    VERIFY(Fwrite(slave, sizeof(final_output), final_output) == sizeof(final_output));
+    VERIFY(Fclose(slave) == 0);
+    for (int i = 0; i < 16 && native_pty_active(app->pty); ++i) {
+        events = aes_app_step(app, 0);
+        VERIFY(events >= 0 && (events & MU_IO));
+    }
+    VERIFY(!native_pty_active(app->pty) && native_pty_error(app->pty) == 0);
+    VERIFY(terminal_cell(app->terminal, (VTermPos){1, 0}, &cell) && cell.chars[0] == 'Z');
+    VERIFY(Fopen(path, O_RDWR | O_NONBLOCK) < 0);
+    events = aes_app_step(app, 0);
+    VERIFY(events >= 0 && !(events & MU_IO));
+    return true;
+}
+
 static bool check_app(AesApp *app)
 {
     GRECT bounds, current;
@@ -162,6 +236,33 @@ static bool check_app(AesApp *app)
     return true;
 }
 
+static bool check_packaged_pty(AESGLOBAL *aes)
+{
+    static const char query[] = "\x1b[6n";
+    static const char reply[] = "\x1b[1;1R";
+    char slave_name[16], path[32], bytes[sizeof(reply) - 1];
+    struct EVNT_MULTI_OUTPUT output;
+
+    /* Only the staged app is running with a PTY at this point in the guest. */
+    long directory = Dopendir("V:/dev/pts", 1);
+    VERIFY(directory >= 0);
+    VERIFY(Dreaddir(sizeof(slave_name), directory, slave_name) == 0);
+    snprintf(path, sizeof(path), "V:/dev/pts/%s", slave_name);
+    VERIFY(Dreaddir(sizeof(slave_name), directory, slave_name) == ENMFIL);
+    VERIFY(Dclosedir(directory) == 0);
+
+    gemdos_fd_t slave = Fopen(path, O_RDWR | O_NONBLOCK);
+    VERIFY(slave >= 0 && set_raw(slave));
+    PTOS_POLLFD fd = {.fd = slave, .events = PTOS_POLLIN};
+    struct EVNT_MULTI_OPTS options = {.milliseconds = 2000, .fds = &fd, .fd_count = 1};
+    VERIFY(Fwrite(slave, sizeof(query) - 1, query) == sizeof(query) - 1);
+    int32_t events = mt_evnt_multi(MU_IO | MU_TIMER, &options, &output, aes);
+    VERIFY(events >= 0 && (events & MU_IO) && (fd.revents & PTOS_POLLIN));
+    VERIFY(Fread(slave, sizeof(bytes), bytes) == sizeof(bytes) && !memcmp(bytes, reply, sizeof(bytes)));
+    VERIFY(Fclose(slave) == 0);
+    return true;
+}
+
 static bool check_packaged_program(void)
 {
     AESGLOBAL aes = {0};
@@ -184,7 +285,7 @@ static bool check_packaged_program(void)
         window = 0;
         VERIFY(mt_evnt_multi(MU_TIMER, &options, &output, &aes) == MU_TIMER);
     }
-    VERIFY(window > 0);
+    VERIFY(window > 0 && check_packaged_pty(&aes));
     VERIFY(send_words(&aes, peer, (short[8]){WM_CLOSED, aes.ap_id, 0, window}));
     VERIFY(Pwaitpid(pid, 0, NULL) == ((long)pid << 16));
     VERIFY(mt_appl_exit(&aes));
@@ -200,7 +301,7 @@ int main(void)
     const char *error = aes_app_open(&app);
     if (error)
         fprintf(stderr, "pt/Term AES+MU_IO probe failed: %s\n", error);
-    bool ok = !error && check_app(&app);
+    bool ok = !error && check_native_pty(&app) && check_app(&app);
     aes_app_close(&app);
     if (!ok || !check_packaged_program())
         return EXIT_FAILURE;
