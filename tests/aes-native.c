@@ -383,7 +383,11 @@ static bool check_launch_stdio(int argc, char **argv)
     char directory[260];
     const char *tag = getenv("PTTERM_PROBE");
 
-    VERIFY(argc == 3 && !strcmp(argv[0], launch_probe_path) && !strcmp(argv[1], "two words"));
+    VERIFY(argc == 3);
+    if (!strcmp(argv[0], "argv zero"))
+        VERIFY(!strcmp(argv[1], "two \"words\"") && !*argv[2]);
+    else
+        VERIFY(!strcmp(argv[0], launch_probe_path) && !strcmp(argv[1], "two words"));
     VERIFY(tag && !strcmp(tag, "env") && Dgetpath(directory, 3) == 0 && !strcmp(directory, "\\AUTO"));
     VERIFY(set_raw(0));
     if (!*argv[2])
@@ -476,11 +480,14 @@ static bool check_va_start_payload(void)
         "\177\"two words\"  ''\0" "C:\\MY TOOLS\\DEMO.TTP\0two words\0\0";
     static const uint8_t empty[] = "C:\\MY TOOLS\\DEMO.TTP\0\000\001\000\001\000"
         "C:\\MY TOOLS\\DEMO.TTP";
+    static const uint8_t vector[] = "C:\\MY TOOLS\\DEMO.TTP\0\000\000\000\003"
+        "argv zero\0two \"words\"\0";
 
     VERIFY(ptterm_va_start_program(PTOS_VA_START, path, sizeof(path)) == (const char *)path);
     VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted) - 1) == (const char *)counted);
     VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, long_tail, sizeof(long_tail) - 1) == (const char *)long_tail);
     VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, empty, sizeof(empty)) == (const char *)empty);
+    VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, vector, sizeof(vector)) == (const char *)vector);
     VERIFY(!ptterm_va_start_program(PTOS_VA_START, counted, sizeof(counted) - 1));
     VERIFY(!ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted)));
     VERIFY(!ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted) - 2));
@@ -494,13 +501,17 @@ static bool check_tosrun(void)
     char environment[] = "PTTERM_PROBE=env\0";
     char tail[] = "\017\"two words\"  ''";
     SHELW launch = {.newcmd = program, .defdir = "C:\\AUTO", .env = environment};
-    char *args[] = {program, "two words", "", NULL};
+    char *args[] = {"argv zero", "two \"words\"", "", NULL};
     char *env[] = {environment, NULL};
+    volatile uintptr_t invalid_vector = 1;
     short peer = -1;
 
     VERIFY(mt_appl_init(&aes) > 0);
     VERIFY(mt_appl_find("PTTERM", &aes) < 0);
     VERIFY(setenv("TOSRUN", "C:\\PTTERM\\PTTERM.PRG", 1) == 0);
+    VERIFY(!mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_IMMED,
+                            &launch, (char *const *)invalid_vector, env, &aes));
+    VERIFY(mt_appl_find("PTTERM", &aes) < 0);
     for (int pass = 0; pass < 2; ++pass) {
         VERIFY(mt_appl_write(aes.ap_id, EMPTY_NAME, NULL, 0, &aes) == 0);
         short pid = pass == 0 ?
