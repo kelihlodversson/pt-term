@@ -213,12 +213,12 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
 {
     if (info->sender <= 0)
         return;
-    if (!info->size) {
+    if (!info->size && info->name == PTOS_VA_START) {
         cancel_launch(app, info->sender);
         return;
     }
-    if (info->size > PTTERM_PATH_MAX || !*message ||
-        memchr(message, 0, info->size) != message + info->size - 1)
+    const char *program = ptterm_va_start_program(info->name, message, info->size);
+    if (!program)
         return;
 
     AesSession *session = top_session(app);
@@ -232,16 +232,16 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
     if (session && !session->pty)
         session->pty = native_pty_open(app->loop, session->terminal, session->view.rows, session->view.cols);
     if (!session || !session->pty) {
-        mt_appl_write(info->sender, PTTERM_AV_STARTED, NULL, 0, &app->aes);
+        mt_appl_write(info->sender, PTOS_AV_STARTED, NULL, 0, &app->aes);
         return;
     }
 
     const char *path = native_pty_slave_path(session->pty);
-    if (mt_appl_write(info->sender, PTTERM_AV_STARTED, (const uint8_t *)path,
+    if (mt_appl_write(info->sender, PTOS_AV_STARTED, (const uint8_t *)path,
                       strlen(path) + 1, &app->aes) == 0) {
         session->launch_peer = info->sender;
         session->close_if_cancelled = new_window;
-        set_title(app, session, (const char *)message);
+        set_title(app, session, program);
         if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))
             app->current = session;
     } else if (new_window) {
@@ -259,7 +259,7 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
         app->running = false;
         return;
     }
-    if (info->name == PTTERM_VA_START) {
+    if (info->name == PTOS_VA_START || info->name == PTOS_VA_STARTVE) {
         handle_va_start(app, info, message);
         return;
     }

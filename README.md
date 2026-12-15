@@ -127,11 +127,15 @@ runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM
 
 For console launches through `shel_write`, set `TOSRUN=C:\\PTTERM\\PTTERM.PRG`
 in the desktop's environment on a pTOS build with `TOSRUN` support. AES sends
-`VA_START` directly to a running pt/Term and starts pt/Term if it is absent.
+`VA_START` or the native `VA_STARTVE` directly to a running pt/Term and
+starts pt/Term if it is absent.
 A busy window stays open and pt/Term opens a new window for the incoming
 session in the same process. Each window has its own PTY and terminal state.
 Keyboard input follows the frontmost window, and closing one window ends
-only its session. The native AES message carries the program path. pt/Term returns
+only its session. `VA_START` carries the program path. For `shel_write`,
+`VA_STARTVE` also carries the parsed arguments and the original GEMDOS tail
+when they fit in the AES message. The tail retains its length byte, spaces
+and quotes. pt/Term returns
 the PTY slave path in `AV_STARTED`, and AES starts the console program with
 its original arguments, environment and working directory.
 

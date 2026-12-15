@@ -2,9 +2,56 @@
 #ifndef PTTERM_AV_START_H
 #define PTTERM_AV_START_H
 
-/* pTOS AES copies the string in the message body across address spaces.
- * VA_START carries the executable path. AV_STARTED carries a slave path,
- * or no body when a session cannot be opened. An empty VA_START cancels a claim. */
-enum { PTTERM_VA_START = 0x4711, PTTERM_AV_STARTED = 0x4738, PTTERM_PATH_MAX = 260 };
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <aes_tosrun_abi.h>
+
+enum { PTTERM_PATH_MAX = 260 };
+
+static inline const char *ptterm_va_start_program(uint32_t name, const uint8_t *message, size_t size)
+{
+    if (!size || !*message)
+        return NULL;
+    const uint8_t *end = memchr(message, 0, size < PTTERM_PATH_MAX ? size : PTTERM_PATH_MAX);
+    if (!end)
+        return NULL;
+
+    const uint8_t *counts = end + 1;
+    size_t remaining = size - (size_t)(counts - message);
+    if (name == PTOS_VA_START)
+        return remaining ? NULL : (const char *)message;
+    if (name != PTOS_VA_STARTVE || remaining < PTOS_VA_STARTVE_COUNTS)
+        return NULL;
+
+    size_t tail_size = (counts[0] << 8) | counts[1];
+    unsigned argc = (counts[2] << 8) | counts[3];
+    const uint8_t *tail = counts + PTOS_VA_STARTVE_COUNTS;
+    remaining -= PTOS_VA_STARTVE_COUNTS;
+    if (tail_size > remaining || !argc)
+        return NULL;
+    if (tail_size) {
+        unsigned count = *tail;
+        if (count < 127) {
+            if (tail_size != count + 1 || memchr(tail + 1, 0, count))
+                return NULL;
+        } else if (count != 127 || tail_size < 2 ||
+                   memchr(tail + 1, 0, tail_size - 1) != tail + tail_size - 1) {
+            return NULL;
+        }
+    }
+    const uint8_t *argument = tail + tail_size;
+    remaining -= tail_size;
+    for (unsigned i = 0; i < argc; ++i) {
+        const uint8_t *next = memchr(argument, 0, remaining);
+        if (!next)
+            return NULL;
+        remaining -= (size_t)(next + 1 - argument);
+        argument = next + 1;
+    }
+    if (remaining)
+        return NULL;
+    return (const char *)message;
+}
 
 #endif

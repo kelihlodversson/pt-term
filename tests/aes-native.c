@@ -12,6 +12,7 @@
 #include <pty_abi.h>
 
 #include "aes_app.h"
+#include "av_start.h"
 
 #define VERIFY(condition) do { \
     if (!(condition)) { \
@@ -466,12 +467,32 @@ static bool check_overlapping_launches(AESGLOBAL *aes, short peer, SHELW *launch
     return true;
 }
 
+static bool check_va_start_payload(void)
+{
+    static const uint8_t path[] = "C:\\MY TOOLS\\DEMO.TTP";
+    static const uint8_t counted[] = "C:\\MY TOOLS\\DEMO.TTP\0\000\020\000\003"
+        "\017\"two words\"  ''" "C:\\MY TOOLS\\DEMO.TTP\0two words\0\0";
+    static const uint8_t long_tail[] = "C:\\MY TOOLS\\DEMO.TTP\0\000\021\000\003"
+        "\177\"two words\"  ''\0" "C:\\MY TOOLS\\DEMO.TTP\0two words\0\0";
+    static const uint8_t empty[] = "C:\\MY TOOLS\\DEMO.TTP\0\000\001\000\001\000"
+        "C:\\MY TOOLS\\DEMO.TTP";
+
+    VERIFY(ptterm_va_start_program(PTOS_VA_START, path, sizeof(path)) == (const char *)path);
+    VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted) - 1) == (const char *)counted);
+    VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, long_tail, sizeof(long_tail) - 1) == (const char *)long_tail);
+    VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, empty, sizeof(empty)) == (const char *)empty);
+    VERIFY(!ptterm_va_start_program(PTOS_VA_START, counted, sizeof(counted) - 1));
+    VERIFY(!ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted)));
+    VERIFY(!ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted) - 2));
+    return true;
+}
+
 static bool check_tosrun(void)
 {
     AESGLOBAL aes = {0};
     char program[] = "C:\\PTTERM\\PROBE.TTP";
     char environment[] = "PTTERM_PROBE=env\0";
-    char tail[] = "\016'two words' ''";
+    char tail[] = "\017\"two words\"  ''";
     SHELW launch = {.newcmd = program, .defdir = "C:\\AUTO", .env = environment};
     char *args[] = {program, "two words", "", NULL};
     char *env[] = {environment, NULL};
@@ -517,7 +538,7 @@ int main(int argc, char **argv)
 {
     if (argc > 1)
         return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
-    if (!check_wait())
+    if (!check_wait() || !check_va_start_payload())
         return EXIT_FAILURE;
 
     AesApp app;
