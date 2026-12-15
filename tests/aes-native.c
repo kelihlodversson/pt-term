@@ -374,22 +374,50 @@ static bool check_launch_stdio(int argc, char **argv)
     return true;
 }
 
-static bool check_packaged_launcher(void)
+static bool check_launch_messages(short pid, AESGLOBAL *aes)
+{
+    struct EVNT_MULTI_OPTS pause = {.milliseconds = 2000};
+    struct EVNT_MULTI_OUTPUT output;
+    bool queued = false, exited = false;
+
+    for (int i = 0; i < 16 && !(queued && exited); ++i) {
+        uint8_t bytes[16];
+        VERIFY(mt_evnt_multi(MU_MESAG | MU_TIMER, &pause, &output, aes) == MU_MESAG);
+        struct AES_MESSAGE_INFO *message = &output.message;
+        VERIFY(message->size <= sizeof(bytes) && mt_appl_read(bytes, sizeof(bytes), aes) == (int)message->size);
+        if (message->name == EMPTY_NAME && !message->size)
+            queued = true;
+        /* Native CH_EXIT supplies the last six AES words in network order. */
+        if (message->name == CH_EXIT && message->size == 12) {
+            VERIFY((bytes[2] << 8 | bytes[3]) == pid && (bytes[4] << 8 | bytes[5]) == LAUNCH_PROBE_EXIT);
+            exited = true;
+        }
+    }
+    VERIFY(queued && exited);
+    return true;
+}
+
+static bool check_tosrun(void)
 {
     AESGLOBAL aes = {0};
-    char helper[] = "C:\\PTTERM\\PTCALL.APP";
     char program[] = "C:\\PTTERM\\PROBE.TTP";
-    SHELW launch = {.newcmd = helper, .defdir = "C:\\AUTO"};
-    char *args[] = {helper, program, "two words", "", NULL};
-    char *env[] = {"PTTERM_PROBE=env", NULL};
+    char environment[] = "PTTERM_PROBE=env\0";
+    char tail[] = "\016'two words' ''";
+    SHELW launch = {.newcmd = program, .defdir = "C:\\AUTO", .env = environment};
+    char *args[] = {program, "two words", "", NULL};
+    char *env[] = {environment, NULL};
     short peer = -1;
 
     VERIFY(mt_appl_init(&aes) > 0);
     VERIFY(mt_appl_find("PTTERM", &aes) < 0);
+    VERIFY(setenv("TOSRUN", "C:\\PTTERM\\PTTERM.PRG", 1) == 0);
     for (int pass = 0; pass < 2; ++pass) {
-        short pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, GEMAPP, SHW_PARALLEL,
-                                   &launch, args, env, &aes);
+        VERIFY(mt_appl_write(aes.ap_id, EMPTY_NAME, NULL, 0, &aes) == 0);
+        short pid = pass == 0 ?
+            mt_shel_write(SWM_LAUNCHNOW | SW_DEFDIR | SW_ENVIRON, TOSAPP, SHW_IMMED, &launch, tail, &aes) :
+            mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_IMMED, &launch, args, env, &aes);
         VERIFY(pid > 0 && Pwaitpid(pid, 0, NULL) == (((long)pid << 16) | LAUNCH_PROBE_EXIT));
+        VERIFY(check_launch_messages(pid, &aes));
         short terminal = mt_appl_find("PTTERM", &aes);
         VERIFY(terminal > 0 && (pass == 0 || terminal == peer));
         peer = terminal;
@@ -410,6 +438,7 @@ static bool check_packaged_launcher(void)
     short window, owner;
     VERIFY(mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &aes) && window > 0 && owner == peer);
     VERIFY(send_words(&aes, peer, (short[8]){WM_CLOSED, aes.ap_id, 0, window}));
+    VERIFY(unsetenv("TOSRUN") == 0);
     VERIFY(mt_appl_exit(&aes));
     return true;
 }
@@ -427,7 +456,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "pt/Term AES+MU_IO probe failed: %s\n", error);
     bool ok = !error && check_app(&app);
     aes_app_close(&app);
-    if (!ok || !check_packaged_program() || !check_packaged_launcher())
+    if (!ok || !check_packaged_program() || !check_tosrun())
         return EXIT_FAILURE;
     return puts("pt/Term AES+MU_IO probe passed") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -8,7 +8,6 @@ target=$1
 readelf=$2
 program=$3
 interpreter=$4
-shift 4
 
 case $target in
     m68k) machine=MC68000; order='big endian' ;;
@@ -38,7 +37,7 @@ fi
 
 dynamic=$("$readelf" -dW "$program")
 needed=$(printf '%s\n' "$dynamic" | awk '/\(NEEDED\)/ { print $NF }')
-for library in "$@"; do
+for library in libaes.so libvdi.so libc.so; do
     if ! printf '%s\n' "$needed" | grep -Fxq "[$library]"; then
         printf 'Missing shared dependency %s in %s\n' "$library" "$program" >&2
         exit 1

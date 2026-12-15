@@ -69,7 +69,7 @@ def main():
             shutil.copyfile(args.package / "PTTERM.RSC", auto / "PTTERM.RSC")
             program = disk.parent / "PTTERM"
             program.mkdir()
-            for filename in ("PTTERM.PRG", "PTTERM.RSC", "PTCALL.APP"):
+            for filename in ("PTTERM.PRG", "PTTERM.RSC"):
                 shutil.copyfile(args.package / filename, program / filename)
             shutil.copyfile(args.probe, program / "PROBE.TTP")
             # Install the platform runtime on the guest disk, outside the app package.

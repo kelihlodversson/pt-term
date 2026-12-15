@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/pTOS
-          ref: 50986683154e326ebe9b310011a2f18b7f1b61cb
+          ref: 1fca5a1fe92ed81a1fa5c5b563dbb16e0756fc60
           path: build/ptos-sdk-source
           persist-credentials: false
       - name: Build and install the pTOS GEM development files
@@ -63,12 +63,11 @@ jobs:
           name: pt-term-${{ matrix.target }}
           path: |
             dist/${{ matrix.target }}/PTTERM.PRG
-            dist/${{ matrix.target }}/PTCALL.APP
             dist/${{ matrix.target }}/PTTERM.RSC
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
-      - name: Smoke-test native AES, MU_IO and PTY I/O in the pTOS ARM guest
+      - name: Smoke-test AES, TOSRUN and PTY I/O in the pTOS ARM guest
         if: matrix.target == 'arm'
         run: |
           sudo apt-get install -y --no-install-recommends qemu-system-arm dosfstools mtools
