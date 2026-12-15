@@ -3,11 +3,27 @@
 #define PTTERM_AV_START_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 #include <aes_tosrun_abi.h>
 
 enum { PTTERM_PATH_MAX = 260 };
+
+static inline bool ptterm_va_start_unwrap(const uint8_t **message, size_t *size, uint32_t *token)
+{
+    *token = 0;
+    if (!*size || **message)
+        return true;
+    if (*size < PTOS_TOSRUN_PREFIX_BYTES)
+        return false;
+    *token = ptos_tosrun_token(*message);
+    if (!*token)
+        return false;
+    *message += PTOS_TOSRUN_PREFIX_BYTES;
+    *size -= PTOS_TOSRUN_PREFIX_BYTES;
+    return true;
+}
 
 static inline const char *ptterm_va_start_program(uint32_t name, const uint8_t *message, size_t size)
 {

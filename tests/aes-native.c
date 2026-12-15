@@ -482,7 +482,21 @@ static bool check_va_start_payload(void)
         "C:\\MY TOOLS\\DEMO.TTP";
     static const uint8_t vector[] = "C:\\MY TOOLS\\DEMO.TTP\0\000\000\000\003"
         "argv zero\0two \"words\"\0";
+    uint8_t exchange[PTOS_TOSRUN_PREFIX_BYTES + sizeof(vector)];
+    const uint8_t *body = exchange;
+    size_t bytes = sizeof(exchange);
+    uint32_t token;
 
+    ptos_tosrun_prefix(exchange, 0x12345678);
+    memcpy(exchange + PTOS_TOSRUN_PREFIX_BYTES, vector, sizeof(vector));
+    VERIFY(ptterm_va_start_unwrap(&body, &bytes, &token) && token == 0x12345678);
+    VERIFY(bytes == sizeof(vector) && ptterm_va_start_program(PTOS_VA_STARTVE, body, bytes) == (const char *)body);
+    body = exchange;
+    bytes = PTOS_TOSRUN_PREFIX_BYTES;
+    VERIFY(ptterm_va_start_unwrap(&body, &bytes, &token) && !bytes && token == 0x12345678);
+    body = exchange;
+    bytes = PTOS_TOSRUN_PREFIX_BYTES - 1;
+    VERIFY(!ptterm_va_start_unwrap(&body, &bytes, &token));
     VERIFY(ptterm_va_start_program(PTOS_VA_START, path, sizeof(path)) == (const char *)path);
     VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, counted, sizeof(counted) - 1) == (const char *)counted);
     VERIFY(ptterm_va_start_program(PTOS_VA_STARTVE, long_tail, sizeof(long_tail) - 1) == (const char *)long_tail);

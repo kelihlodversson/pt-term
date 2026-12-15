@@ -194,10 +194,10 @@ static void toggle_full(AesApp *app, AesSession *session)
     set_window_bounds(app, session, &full);
 }
 
-static void cancel_launch(AesApp *app, short sender)
+static void cancel_launch(AesApp *app, short sender, uint32_t token)
 {
     for (AesSession *session = app->sessions; session; session = session->next) {
-        if (session->launch_peer != sender || native_pty_busy(session->pty))
+        if (session->launch_peer != sender || session->launch_token != token || native_pty_busy(session->pty))
             continue;
         session->launch_peer = 0;
         if (session->close_if_cancelled)
@@ -208,16 +208,32 @@ static void cancel_launch(AesApp *app, short sender)
     }
 }
 
+static int32_t reply_to_launch(AesApp *app, short sender, uint32_t token, const char *path)
+{
+    uint8_t reply[PTOS_TOSRUN_PREFIX_BYTES + sizeof("V:/dev/pts/4294967295")];
+    size_t bytes = path ? strlen(path) + 1 : 0;
+    if (!token)
+        return mt_appl_write(sender, PTOS_AV_STARTED, (const uint8_t *)path, bytes, &app->aes);
+    if (bytes > sizeof(reply) - PTOS_TOSRUN_PREFIX_BYTES)
+        return -1;
+    ptos_tosrun_prefix(reply, token);
+    if (bytes)
+        memcpy(reply + PTOS_TOSRUN_PREFIX_BYTES, path, bytes);
+    return mt_appl_write(sender, PTOS_AV_STARTED, reply, PTOS_TOSRUN_PREFIX_BYTES + bytes, &app->aes);
+}
+
 static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
                             const uint8_t *message)
 {
-    if (info->sender <= 0)
+    size_t bytes = info->size;
+    uint32_t token;
+    if (info->sender <= 0 || !ptterm_va_start_unwrap(&message, &bytes, &token))
         return;
-    if (!info->size && info->name == PTOS_VA_START) {
-        cancel_launch(app, info->sender);
+    if (!bytes && info->name == PTOS_VA_START) {
+        cancel_launch(app, info->sender, token);
         return;
     }
-    const char *program = ptterm_va_start_program(info->name, message, info->size);
+    const char *program = ptterm_va_start_program(info->name, message, bytes);
     if (!program)
         return;
 
@@ -232,14 +248,13 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
     if (session && !session->pty)
         session->pty = native_pty_open(app->loop, session->terminal, session->view.rows, session->view.cols);
     if (!session || !session->pty) {
-        mt_appl_write(info->sender, PTOS_AV_STARTED, NULL, 0, &app->aes);
+        reply_to_launch(app, info->sender, token, NULL);
         return;
     }
 
-    const char *path = native_pty_slave_path(session->pty);
-    if (mt_appl_write(info->sender, PTOS_AV_STARTED, (const uint8_t *)path,
-                      strlen(path) + 1, &app->aes) == 0) {
+    if (reply_to_launch(app, info->sender, token, native_pty_slave_path(session->pty)) == 0) {
         session->launch_peer = info->sender;
+        session->launch_token = token;
         session->close_if_cancelled = new_window;
         set_title(app, session, program);
         if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))

@@ -13,6 +13,7 @@ typedef struct AesSession {
     char title[48];
     short window;
     short launch_peer;
+    uint32_t launch_token;
     bool window_open;
     bool close_if_cancelled;
     bool layout_failed;
