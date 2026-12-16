@@ -17,6 +17,7 @@ bool native_pty_active(const NativePty *pty);
 int32_t native_pty_slave_opened(const NativePty *pty);
 int32_t native_pty_error(const NativePty *pty);
 bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols);
+bool native_pty_set_emucon(NativePty *pty);
 void native_pty_key(NativePty *pty, uint8_t character);
 
 #endif

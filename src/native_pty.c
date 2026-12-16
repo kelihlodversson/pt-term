@@ -18,6 +18,7 @@ struct NativePty {
     int32_t error;
     bool watched;
     bool draining;
+    bool emucon;
     char path[sizeof("V:/dev/pts/4294967295")];
     char input[IO_CHUNK];
     size_t input_offset;
@@ -161,6 +162,8 @@ NativePty *native_pty_open(AesLoop *loop, Terminal *terminal, uint16_t rows, uin
 void native_pty_close(NativePty *pty)
 {
     finish(pty, E_OK);
+    if (pty->emucon)
+        terminal_set_vt52(pty->terminal, false);
     free(pty);
 }
 
@@ -195,6 +198,26 @@ bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols)
 
     return !native_pty_active(pty) ||
            Fcntl(pty->master, (long)(uintptr_t)&winsize, PTOS_TIOCSWINSZ) == 0;
+}
+
+bool native_pty_set_emucon(NativePty *pty)
+{
+    struct ptos_termios term;
+    long address = (long)(uintptr_t)&term;
+
+    if (!native_pty_active(pty) || Fcntl(pty->master, address, PTOS_TCGETS) < 0)
+        return false;
+    /* EmuCON edits its own line and uses BIOS carriage returns and echo. */
+    term.iflag = 0;
+    term.oflag = 0;
+    term.lflag = 0;
+    term.cc[PTOS_PTY_VMIN] = 1;
+    term.cc[PTOS_PTY_VTIME] = 0;
+    if (Fcntl(pty->master, address, PTOS_TCSETS) < 0)
+        return false;
+    pty->emucon = true;
+    terminal_set_vt52(pty->terminal, true);
+    return true;
 }
 
 void native_pty_key(NativePty *pty, uint8_t character)

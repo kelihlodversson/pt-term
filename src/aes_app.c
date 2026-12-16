@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <string.h>
 
 #include <gemerror.h>
@@ -256,6 +257,20 @@ static int32_t reply_to_launch(AesApp *app, short sender, uint32_t token, const 
     return mt_appl_write(sender, PTOS_AV_STARTED, reply, PTOS_TOSRUN_PREFIX_BYTES + bytes, &app->aes);
 }
 
+static bool is_emucon(const char *path)
+{
+    const char *name = path;
+
+    for (; *path; ++path)
+        if (*path == ':' || *path == '/' || *path == '\\')
+            name = path + 1;
+    static const char emucon[] = "EMUCON.TOS";
+    for (size_t i = 0; i < sizeof(emucon); ++i)
+        if (toupper((unsigned char)name[i]) != emucon[i])
+            return false;
+    return true;
+}
+
 static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
                             const uint8_t *message)
 {
@@ -292,6 +307,11 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
     }
 
     session->close_if_cancelled = new_window;
+    if (is_emucon(program) && !native_pty_set_emucon(session->pty)) {
+        reply_to_launch(app, info->sender, token, NULL);
+        release_offer(app, session);
+        return;
+    }
     if (reply_to_launch(app, info->sender, token, native_pty_slave_path(session->pty)) == 0) {
         session->launch_peer = info->sender;
         session->launch_token = token;

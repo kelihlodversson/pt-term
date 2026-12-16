@@ -145,6 +145,11 @@ On pTOS builds with job control, each TOSRUN launch starts a session with
 its own controlling PTY. The foreground group receives Ctrl-C, Ctrl-Z
 and resize signals through that PTY. Closing the window hangs up its session.
 
+With [pt/OS #1189](https://github.com/kelihlodversson/ptOS/issues/1189),
+TOSRUN also binds BIOS device 2 to the session. Opening the stock
+`EMUCON.TOS` uses raw PTY input for EmuCON's line editor and translates
+its VT52 display controls into the terminal model.
+
 ## QEMU smoke test
 
 The Ubuntu jobs run `TESTAES.PRG` in ARM, m68k and x32 pTOS desktop guests.
@@ -183,3 +188,11 @@ from the matching desktop configuration. The x32 guest uses OVMF.
 
 The [project roadmap](https://github.com/kelihlodversson/pt-term/issues/1)
 tracks libvterm, PTYs, the AES event loop and the VDI renderer.
+
+
+To exercise the original EmuCON on a kernel with BIOS console redirection,
+build `cli/emucon.tos` from that pt/OS checkout. Pass
+`--emucon "$PTOS/cli/emucon.tos"` to the QEMU smoke test. QEMU sends
+`help mkdir`, edits a directory name with Backspace, creates the directory,
+then exits EmuCON. To capture the session before exit, also pass
+`--screenshot build/qemu/emucon.ppm`.
