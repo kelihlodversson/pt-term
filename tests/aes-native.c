@@ -479,14 +479,15 @@ static bool check_job_control(short leader)
     char input;
     short foreign_group = Pjobcontrol(PTOS_JOB_GETPGID, Pgetppid(), 0);
     VERIFY(foreign_group > 0 && foreign_group != leader);
-    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == EACCDN);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == EPERM);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, Pgetppid(), 0) == ESRCH);
     VERIFY(Psetpgrp(0, 0) == leader);
     long child = Pfork();
     VERIFY(child >= 0);
     if (!child) {
         short self = Pgetpid();
         VERIFY(Pjobcontrol(PTOS_JOB_GETSID, 0, 0) == leader);
-        VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, foreign_group) == EACCDN);
+        VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, foreign_group) == EPERM);
         VERIFY(Psetpgrp(0, 0) == self && Psetpgrp(0, -1) == self);
         VERIFY(Psignal(MINT_SIGALRM, catch_terminal_signal) >= 0 && Tmalarm(100) == 0);
         VERIFY(Fread(0, 1, &input) == EINTR);
@@ -495,7 +496,7 @@ static bool check_job_control(short leader)
         _exit(LAUNCH_PROBE_EXIT);
     }
 
-    VERIFY(Pjobcontrol(PTOS_JOB_SETSID, 0, 0) == EACCDN);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETSID, 0, 0) == EPERM);
     VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, child, 0) == child);
     VERIFY(Psetpgrp(child, -1) == child && Pjobcontrol(PTOS_JOB_GETPGID, child, 0) == child);
     long stopped = (child << 16) | PTOS_WAIT_STOPPED(MINT_SIGTTIN);
