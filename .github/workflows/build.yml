@@ -30,18 +30,18 @@ jobs:
           - {target: x32, package: x86-64, kernel: pc-x86_64.efi, qemu: "qemu-system-x86 ovmf"}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install the pinned pTOS SDK
+      - name: Install the pinned pt/OS SDK
         env:
           SDK_PACKAGE: ${{ matrix.package }}
         run: bash tools/install-ptos-toolchain.sh "$SDK_PACKAGE"
-      - name: Check out the pinned pTOS graphics SDK source
+      - name: Check out the pinned pt/OS graphics SDK source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: ec5f00e5bb1cc122d97bfc9cf66205cd0bdcba69
+          ref: 6c0618c1e872d3d36c088856440286a10d2e481c
           path: build/ptos-sdk-source
           persist-credentials: false
-      - name: Build and install the pTOS GEM development files
+      - name: Build and install the pt/OS GEM development files
         env:
           TARGET: ${{ matrix.target }}
           KERNEL: ${{ matrix.kernel }}
@@ -66,7 +66,7 @@ jobs:
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
-      - name: Smoke-test AES, TOSRUN and PTY I/O in the pTOS guest
+      - name: Smoke-test AES, TOSRUN and PTY job control in the pt/OS guest
         env:
           TARGET: ${{ matrix.target }}
           QEMU_PACKAGES: ${{ matrix.qemu }}
@@ -75,6 +75,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends "${qemu_packages[@]}" dosfstools mtools
           make --jobs=2 "build/$TARGET/TESTAES.PRG"
           python3 tests/smoke-qemu.py --target "$TARGET" build/ptos-sdk-source "dist/$TARGET" "build/$TARGET/TESTAES.PRG"
+          grep -Fq 'TOSRUN job-control probe passed' build/qemu/serial.log
       - name: Upload the QEMU console log
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
