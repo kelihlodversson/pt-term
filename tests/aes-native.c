@@ -904,7 +904,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     const char *args[] = {program, NULL};
     const char *env[] = {"TERM=vt52", NULL};
     const char directory[] = "C:\\PTTERM";
-    const char line[] = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzpqx";
+    const char line[] = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzp";
     const char glyph_file[] = "C:\\PTTERM\\GLYPH.TXT";
     struct EVNT_MULTI_OPTS pause = {.milliseconds = 25};
 
@@ -926,12 +926,21 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
     int row = terminal_cursor(terminal).row;
     emucon_type(pty, line);
+    native_pty_key(pty, 0xe9);  /* U+00E9, sent as UTF-8 by the PTY client. */
+    VERIFY(emucon_cursor(loop, terminal, row, 0xe9));
+    emucon_type(pty, "qx");
     VERIFY(emucon_cursor(loop, terminal, row, 'x'));
 
     VERIFY(terminal_resize(terminal, ROWS, NARROW_COLS));
     VERIFY(native_pty_resize(pty, ROWS, NARROW_COLS));
     native_pty_key(pty, '\b');
     VERIFY(emucon_cursor(loop, terminal, row, 'q'));
+    VTermPos position = terminal_cursor(terminal);
+    VTermScreenCell cell;
+    VERIFY(position.col >= 2 &&
+           terminal_cell(terminal, (VTermPos){row, position.col - 2}, &cell) &&
+           cell.chars[0] == 0xe9);
+    puts("EmuCON UTF-8 keyboard input and redraw probe passed");
     native_pty_key(pty, 3);
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
 
