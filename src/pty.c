@@ -244,6 +244,7 @@ Pty *pty_start(Terminal *terminal, const PtyLaunch *launch, PtyStartError *error
 
     result.error = 0;
     pty->terminal = terminal;
+    terminal_begin_input(terminal, false);
     goto done;
 
 parent_failed:
@@ -327,7 +328,10 @@ static bool read_input(Pty *pty, short revents)
     if (!count || errno == EIO ||
         ((revents & POLLHUP) && (errno == EAGAIN || errno == EWOULDBLOCK))) {
         pty->eof = pty->write_closed = true;
-        return true;
+        if (terminal_end_input(pty->terminal))
+            return true;
+        errno = EIO;
+        return false;
     }
     return errno == EAGAIN || errno == EWOULDBLOCK;
 }
@@ -407,6 +411,8 @@ void pty_hangup(Pty *pty)
     if (pty->master >= 0)
         close(pty->master);
     pty->master = -1;
+    if (pty->terminal && !pty->eof)
+        terminal_end_input(pty->terminal);
     pty->input_length = 0;
     pty->eof = pty->write_closed = true;
 }

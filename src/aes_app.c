@@ -13,7 +13,9 @@
 /* Tree and object indexes in resources/build-rsc.py. */
 enum { ABOUT_TREE, MENU_TREE };
 enum { WINDOW_KIND = NAME | CLOSER | FULLER | MOVER | SIZER };
-enum { ABOUT_OK = 3, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9 };
+enum { ABOUT_OK = 3, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9,
+       TERMINAL_TITLE = 10, ENCODING_TITLE = 11, MODE_AUTO = 14, MODE_VT52 = 16,
+       ENCODING_AUTO = 17, ENCODING_ATARI = 19 };
 
 static bool layout_terminal(AesApp *app, AesSession *session)
 {
@@ -50,6 +52,36 @@ static AesSession *top_session(AesApp *app)
     return find_session(app, window);
 }
 
+static void update_mode_menu(AesApp *app)
+{
+    AesSession *session = top_session(app);
+    for (short item = MODE_AUTO; item <= MODE_VT52; ++item) {
+        mt_menu_ienable(app->menu, item, session != NULL, &app->aes);
+        mt_menu_icheck(app->menu, item, session && terminal_mode(session->terminal) ==
+                       (TerminalMode)(item - MODE_AUTO), &app->aes);
+    }
+    for (short item = ENCODING_AUTO; item <= ENCODING_ATARI; ++item) {
+        mt_menu_ienable(app->menu, item, session != NULL, &app->aes);
+        mt_menu_icheck(app->menu, item, session && terminal_encoding(session->terminal) ==
+                       (TerminalEncoding)(item - ENCODING_AUTO), &app->aes);
+    }
+}
+
+static void select_mode(AesApp *app, short title, short item)
+{
+    mt_menu_tnormal(app->menu, title, 1, &app->aes);
+    AesSession *session = top_session(app);
+    if (!session)
+        return;
+
+    if (title == TERMINAL_TITLE && item >= MODE_AUTO && item <= MODE_VT52)
+        terminal_set_mode(session->terminal, (TerminalMode)(item - MODE_AUTO));
+    else if (title == ENCODING_TITLE && item >= ENCODING_AUTO && item <= ENCODING_ATARI &&
+             !terminal_set_encoding(session->terminal, (TerminalEncoding)(item - ENCODING_AUTO)))
+        session->layout_failed = true;
+    update_mode_menu(app);
+}
+
 static bool set_title(AesApp *app, AesSession *session, const char *description)
 {
     snprintf(session->title, sizeof(session->title), "pt/Term - %s", description);
@@ -80,6 +112,7 @@ static void close_session(AesApp *app, AesSession *session)
     if (app->current == session)
         app->current = app->sessions;
     destroy_session(app, session);
+    update_mode_menu(app);
     if (!app->sessions)
         app->running = false;
 }
@@ -123,6 +156,7 @@ static AesSession *open_session(AesApp *app)
         goto failed;
     session->next = app->sessions;
     app->sessions = app->current = session;
+    update_mode_menu(app);
     return session;
 
 failed:
@@ -318,6 +352,7 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
         set_title(app, session, program);
         if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))
             app->current = session;
+        update_mode_menu(app);
     } else if (native_pty_slave_opened(session->pty) == 0) {
         release_offer(app, session);
     } else {
@@ -353,6 +388,8 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
             open_about(app);
         else if (words[3] == FILE_TITLE && words[4] == FILE_QUIT)
             app->running = false;
+        else if (words[3] == TERMINAL_TITLE || words[3] == ENCODING_TITLE)
+            select_mode(app, words[3], words[4]);
         return;
     }
     AesSession *session = find_session(app, words[3]);
@@ -374,6 +411,7 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
     case WM_TOPPED:
         if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))
             app->current = session;
+        update_mode_menu(app);
         break;
     case WM_CLOSED:
         close_session(app, session);
@@ -398,11 +436,22 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
             uint8_t upper = key & ~0x20;
             if ((output->modifiers & K_CTRL) && upper >= 'A' && upper <= 'Z')
                 key &= 0x1f;
-            AesSession *session = key && key < 0x80 ? top_session(app) : NULL;
+            AesSession *session = top_session(app);
             if (!session)
                 return;
             app->current = session;
-            native_pty_key(session->pty, key);
+            if (key) {
+                native_pty_key(session->pty, key);
+            } else {
+                enum { SCAN_UP = 0x48, SCAN_LEFT = 0x4b, SCAN_RIGHT = 0x4d, SCAN_DOWN = 0x50 };
+                static const VTermKey arrows[] = {
+                    [SCAN_UP] = VTERM_KEY_UP, [SCAN_LEFT] = VTERM_KEY_LEFT,
+                    [SCAN_RIGHT] = VTERM_KEY_RIGHT, [SCAN_DOWN] = VTERM_KEY_DOWN
+                };
+                unsigned scan = (uint16_t)output->key >> 8;
+                if (scan <= SCAN_DOWN && arrows[scan] != VTERM_KEY_NONE)
+                    native_pty_arrow(session->pty, arrows[scan]);
+            }
         }
         return;
     }
