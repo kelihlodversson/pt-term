@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: 6c0618c1e872d3d36c088856440286a10d2e481c
+          ref: 18696c3624445a80daf9b7f0107715bc75b5fcdb # pt/OS #1197
           path: build/ptos-sdk-source
           persist-credentials: false
       - name: Build and install the pt/OS GEM development files
@@ -52,7 +52,7 @@ jobs:
           "$RUNNER_TEMP/ptos-kconfig/bin/pip" install --disable-pip-version-check kconfiglib==14.1.0
           export PATH="$RUNNER_TEMP/ptos-kconfig/bin:$PATH"
           bash tools/build-gem-sdk.sh build/ptos-sdk-source "$TARGET" "build/sdk/$TARGET"
-          make -C build/ptos-sdk-source --jobs=2 "$KERNEL"
+          make -C build/ptos-sdk-source --jobs=2 "$KERNEL" cli/emucon.tos
       - name: Build and stage the native program with its GEM resource
         env:
           TARGET: ${{ matrix.target }}
@@ -66,7 +66,7 @@ jobs:
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
-      - name: Smoke-test AES, TOSRUN and PTY job control in the pt/OS guest
+      - name: Smoke-test AES, TOSRUN, PTY job control and EmuCON
         env:
           TARGET: ${{ matrix.target }}
           QEMU_PACKAGES: ${{ matrix.qemu }}
@@ -74,7 +74,9 @@ jobs:
           read -ra qemu_packages <<< "$QEMU_PACKAGES"
           sudo apt-get install -y --no-install-recommends "${qemu_packages[@]}" dosfstools mtools
           make --jobs=2 "build/$TARGET/TESTAES.PRG"
-          python3 tests/smoke-qemu.py --target "$TARGET" build/ptos-sdk-source "dist/$TARGET" "build/$TARGET/TESTAES.PRG"
+          python3 tests/smoke-qemu.py --target "$TARGET" \
+            --emucon build/ptos-sdk-source/cli/emucon.tos \
+            build/ptos-sdk-source "dist/$TARGET" "build/$TARGET/TESTAES.PRG"
           grep -Fq 'TOSRUN job-control probe passed' build/qemu/serial.log
       - name: Upload the QEMU console log
         if: always()
