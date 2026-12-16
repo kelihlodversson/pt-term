@@ -320,6 +320,20 @@ static void test_session_modes(void)
     feed(ansi, "\xbc");
     CHECK(cell(ansi, 1, 0).chars[0] == 0xfc);
 
+    /* Each extension can be the first Atari escape in a new session. */
+    feed(atari, "\x1by)x");
+    CHECK(cell(atari, 0, 0).chars[0] == 'x' && cell(atari, 0, 0).attrs.bold &&
+          cell(atari, 0, 0).attrs.underline);
+    terminal_begin_input(atari, false);
+    feed(atari, "\x1b[1;1H\x1bz)y");
+    CHECK(cell(atari, 0, 0).chars[0] == 'y' && !cell(atari, 0, 0).attrs.bold &&
+          !cell(atari, 0, 0).attrs.underline);
+    terminal_begin_input(atari, false);
+    feed(atari, "\x1b[1;1HAB\r\x1b" "a");
+    CHECK(cell(atari, 0, 0).chars[0] == 'B');
+    terminal_begin_input(atari, false);
+    feed(atari, "\x1b[2J\x1b[H");
+
     /* Detect split Atari positioning and keep its ANSI extensions active. */
     feed(atari, "\x1bY!");
     feed(atari, "!\x1bj\x1b[3;6H\x1b" "3");

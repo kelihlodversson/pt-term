@@ -545,7 +545,7 @@ static void feed_escape(Terminal *terminal, unsigned char byte)
     }
     terminal->input_state = INPUT_TEXT;
     /* ESC D/E/H/M and ESC c already have ANSI meanings. */
-    if (terminal->mode == TERMINAL_MODE_AUTO && strchr("34Ybefjklopqvw", byte))
+    if (terminal->mode == TERMINAL_MODE_AUTO && strchr("34Yabdefhijklopquvwyz", byte))
         terminal->detected_vt52 = true;
     if (use_vt52(terminal) && vt52_escape(terminal, byte))
         return;
