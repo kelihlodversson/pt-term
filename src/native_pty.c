@@ -137,7 +137,6 @@ static void pty_ready(int32_t fd, uint16_t revents, void *data)
 NativePty *native_pty_open(AesLoop *loop, Terminal *terminal, uint16_t rows, uint16_t cols)
 {
     int32_t number, unlocked = 0;
-    struct ptos_winsize winsize = {.rows = rows, .cols = cols};
     NativePty *pty = calloc(1, sizeof(*pty));
 
     if (!pty)
@@ -148,7 +147,7 @@ NativePty *native_pty_open(AesLoop *loop, Terminal *terminal, uint16_t rows, uin
     if (pty->master < 0 ||
         Fcntl(pty->master, FD_CLOEXEC, F_SETFD) < 0 ||
         Fcntl(pty->master, (long)(uintptr_t)&number, PTOS_TIOCGPTN) < 0 ||
-        Fcntl(pty->master, (long)(uintptr_t)&winsize, PTOS_TIOCSWINSZ) < 0 ||
+        !native_pty_resize(pty, rows, cols) ||
         Fcntl(pty->master, (long)(uintptr_t)&unlocked, PTOS_TIOCSPTLCK) < 0 ||
         !aes_loop_watch(loop, pty->master, PTOS_POLLIN, pty_ready, pty)) {
         native_pty_close(pty);
@@ -172,12 +171,30 @@ const char *native_pty_slave_path(const NativePty *pty)
 
 bool native_pty_active(const NativePty *pty)
 {
-    return pty->master >= 0;
+    return pty && pty->master >= 0;
+}
+
+int32_t native_pty_slave_opened(const NativePty *pty)
+{
+    struct ptos_pty_info info;
+
+    if (!native_pty_active(pty))
+        return 0;
+    long result = Fcntl(pty->master, (long)(uintptr_t)&info, PTOS_TIOCGPTINFO);
+    return result < 0 ? result : (info.flags & PTOS_PTY_SLAVE_OPENED) != 0;
 }
 
 int32_t native_pty_error(const NativePty *pty)
 {
     return pty->error;
+}
+
+bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols)
+{
+    struct ptos_winsize winsize = {.rows = rows, .cols = cols};
+
+    return !native_pty_active(pty) ||
+           Fcntl(pty->master, (long)(uintptr_t)&winsize, PTOS_TIOCSWINSZ) == 0;
 }
 
 void native_pty_key(NativePty *pty, uint8_t character)

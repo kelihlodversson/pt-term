@@ -7,6 +7,8 @@
 
 typedef struct Terminal Terminal;
 
+enum { TERMINAL_MAX_ROWS = 200, TERMINAL_MAX_COLS = 256, TERMINAL_MAX_CELLS = 32768 };
+
 /* Callbacks are copied and run synchronously. They may inspect the model.
  * Feed, key, resize and destroy calls must wait until the callback returns.
  * Title events supply a single complete fragment. History storage is provided

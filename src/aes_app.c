@@ -1,35 +1,132 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-#include <libvdi_display.h>
+#include <gemerror.h>
 
 #include "aes_app.h"
+#include "av_start.h"
 
 /* Tree and object indexes in resources/build-rsc.py. */
 enum { ABOUT_TREE, MENU_TREE };
-enum { INITIAL_ROWS = 24, INITIAL_COLS = 80 };
+enum { WINDOW_KIND = NAME | CLOSER | FULLER | MOVER | SIZER };
 enum { ABOUT_OK = 3, DESK_TITLE = 3, FILE_TITLE = 4, DESK_ABOUT = 8, FILE_QUIT = 9 };
 
-static void redraw(AesApp *app, const GRECT *clip)
+static bool layout_terminal(AesApp *app, AesSession *session)
 {
-    AES_WINDOW_SCOPE scope = {0};
     GRECT work;
-    OBJECT background = {
-        .ob_next = -1, .ob_head = -1, .ob_tail = -1,
-        .ob_type = G_BOX, .ob_flags = OF_LASTOB, .ob_spec.index = 0x1170,
-    };
+    if (!mt_wind_get_grect(session->window, WF_WORKXYWH, &work, &app->aes))
+        return false;
+    if (!vdi_terminal_layout(&session->view, &work))
+        return true;
+    return terminal_resize(session->terminal, session->view.rows, session->view.cols) &&
+           native_pty_resize(session->pty, session->view.rows, session->view.cols);
+}
 
-    if (!mt_wind_get_grect(app->window, WF_WORKXYWH, &work, &app->aes) ||
-        !mt_wind_draw_begin(app->window, &scope, &app->aes))
-        return;
+static void set_window_bounds(AesApp *app, AesSession *session, const GRECT *bounds)
+{
+    if (mt_wind_set_grect(session->window, WF_CURRXYWH, bounds, &app->aes) &&
+        !layout_terminal(app, session))
+        session->layout_failed = true;
+}
 
-    background.ob_x = work.g_x;
-    background.ob_y = work.g_y;
-    background.ob_width = work.g_w;
-    background.ob_height = work.g_h;
-    mt_objc_draw(&background, 0, 0, clip->g_x, clip->g_y, clip->g_w, clip->g_h, &app->aes);
-    mt_wind_draw_end(&scope, &app->aes);
+static AesSession *find_session(AesApp *app, short window)
+{
+    for (AesSession *session = app->sessions; session; session = session->next)
+        if (session->window == window)
+            return session;
+    return NULL;
+}
+
+static AesSession *top_session(AesApp *app)
+{
+    short window, owner;
+
+    if (!mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &app->aes) || owner != app->id)
+        return NULL;
+    return find_session(app, window);
+}
+
+static bool set_title(AesApp *app, AesSession *session, const char *description)
+{
+    snprintf(session->title, sizeof(session->title), "pt/Term - %s", description);
+    return mt_wind_set_ptr(session->window, WF_NAME, session->title, &app->aes);
+}
+
+static void destroy_session(AesApp *app, AesSession *session)
+{
+    if (session->pty)
+        native_pty_close(session->pty);
+    if (session->window_open)
+        mt_wind_close(session->window, &app->aes);
+    if (session->window >= 0)
+        mt_wind_delete(session->window, &app->aes);
+    if (session->terminal)
+        terminal_destroy(session->terminal);
+    vdi_terminal_close(&session->view);
+    free(session);
+}
+
+static void close_session(AesApp *app, AesSession *session)
+{
+    AesSession **link = &app->sessions;
+
+    while (*link != session)
+        link = &(*link)->next;
+    *link = session->next;
+    if (app->current == session)
+        app->current = app->sessions;
+    destroy_session(app, session);
+    if (!app->sessions)
+        app->running = false;
+}
+
+static AesSession *open_session(AesApp *app)
+{
+    GRECT desktop, work, previous;
+
+    if (!mt_wind_get_grect(0, WF_WORKXYWH, &desktop, &app->aes))
+        return NULL;
+    AesSession *session = calloc(1, sizeof(*session));
+    if (!session)
+        return NULL;
+    session->window = -1;
+
+    GRECT bounds = {desktop.g_x + desktop.g_w / 8, desktop.g_y + desktop.g_h / 8,
+                    desktop.g_w * 3 / 4, desktop.g_h * 3 / 4};
+    if (app->current && mt_wind_get_grect(app->current->window, WF_CURRXYWH, &previous, &app->aes)) {
+        enum { WINDOW_OFFSET = 24 };
+        if (previous.g_x + WINDOW_OFFSET + bounds.g_w <= desktop.g_x + desktop.g_w)
+            bounds.g_x = previous.g_x + WINDOW_OFFSET;
+        if (previous.g_y + WINDOW_OFFSET + bounds.g_h <= desktop.g_y + desktop.g_h)
+            bounds.g_y = previous.g_y + WINDOW_OFFSET;
+    }
+    if (!vdi_terminal_open(&session->view, &app->aes))
+        goto failed;
+    session->window = mt_wind_create_grect(WINDOW_KIND, &desktop, &app->aes);
+    if (session->window < 0 || !mt_wind_calc_grect(WC_WORK, WINDOW_KIND, &bounds, &work, &app->aes))
+        goto failed;
+    vdi_terminal_layout(&session->view, &work);
+    session->terminal = terminal_create(session->view.rows, session->view.cols,
+                                        &vdi_terminal_callbacks, &session->view);
+    if (!session->terminal)
+        goto failed;
+    session->pty = native_pty_open(app->loop, session->terminal, session->view.rows, session->view.cols);
+    if (!session->pty || !set_title(app, session, native_pty_slave_path(session->pty)) ||
+        !mt_wind_open_grect(session->window, &bounds, &app->aes))
+        goto failed;
+    session->window_open = true;
+    if (!layout_terminal(app, session))
+        goto failed;
+    session->next = app->sessions;
+    app->sessions = app->current = session;
+    return session;
+
+failed:
+    destroy_session(app, session);
+    return NULL;
 }
 
 static bool dial_about(AesApp *app, short mode)
@@ -83,18 +180,129 @@ static void about_button(AesApp *app, short x, short y)
         mt_objc_change(app->about, ABOUT_OK, 0, r->g_x, r->g_y, r->g_w, r->g_h, next, 1, &app->aes);
 }
 
-static void toggle_full(AesApp *app)
+static void toggle_full(AesApp *app, AesSession *session)
 {
     GRECT current, full;
 
-    if (!mt_wind_get_grect(app->window, WF_CURRXYWH, &current, &app->aes) ||
-        !mt_wind_get_grect(app->window, WF_FULLXYWH, &full, &app->aes))
+    if (!mt_wind_get_grect(session->window, WF_CURRXYWH, &current, &app->aes) ||
+        !mt_wind_get_grect(session->window, WF_FULLXYWH, &full, &app->aes))
         return;
     if (current.g_x == full.g_x && current.g_y == full.g_y &&
         current.g_w == full.g_w && current.g_h == full.g_h &&
-        !mt_wind_get_grect(app->window, WF_PREVXYWH, &full, &app->aes))
+        !mt_wind_get_grect(session->window, WF_PREVXYWH, &full, &app->aes))
         return;
-    mt_wind_set_grect(app->window, WF_CURRXYWH, &full, &app->aes);
+    set_window_bounds(app, session, &full);
+}
+
+static void clear_launch(AesSession *session)
+{
+    session->launch_peer = 0;
+    session->launch_token = 0;
+    session->close_if_cancelled = false;
+}
+
+static void release_offer(AesApp *app, AesSession *session)
+{
+    if (session->close_if_cancelled) {
+        close_session(app, session);
+        return;
+    }
+    native_pty_close(session->pty);
+    session->pty = NULL;
+    clear_launch(session);
+    set_title(app, session, "Waiting for a session");
+}
+
+static bool abandoned_offer(AesApp *app, AesSession *session)
+{
+    if (!session->launch_peer)
+        return false;
+    int32_t endpoint = mt_appl_peer_endpoint(session->launch_peer, &app->aes);
+    /* A launcher that opened the slave did so before retiring the exchange.
+     * Read the sticky flag after checking identity so its handoff wins. */
+    int32_t opened = native_pty_slave_opened(session->pty);
+    if (opened > 0) {
+        clear_launch(session);
+        return false;
+    }
+    /* Legacy launchers use ordinary AES IDs, which are never recycled. */
+    bool departed = endpoint == EFILNF ||
+                    (session->launch_token && endpoint >= 0 && (uint32_t)endpoint != session->launch_token);
+    return opened == 0 && departed;
+}
+
+static void cancel_launch(AesApp *app, short sender, uint32_t token)
+{
+    for (AesSession *session = app->sessions; session; session = session->next) {
+        if (session->launch_peer != sender || session->launch_token != token ||
+            native_pty_slave_opened(session->pty) != 0)
+            continue;
+        release_offer(app, session);
+        return;
+    }
+}
+
+static int32_t reply_to_launch(AesApp *app, short sender, uint32_t token, const char *path)
+{
+    uint8_t reply[PTOS_TOSRUN_PREFIX_BYTES + sizeof("V:/dev/pts/4294967295")];
+    size_t bytes = path ? strlen(path) + 1 : 0;
+    if (!token)
+        return mt_appl_write(sender, PTOS_AV_STARTED, (const uint8_t *)path, bytes, &app->aes);
+    if (bytes > sizeof(reply) - PTOS_TOSRUN_PREFIX_BYTES)
+        return -1;
+    ptos_tosrun_prefix(reply, token);
+    if (bytes)
+        memcpy(reply + PTOS_TOSRUN_PREFIX_BYTES, path, bytes);
+    return mt_appl_write(sender, PTOS_AV_STARTED, reply, PTOS_TOSRUN_PREFIX_BYTES + bytes, &app->aes);
+}
+
+static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
+                            const uint8_t *message)
+{
+    size_t bytes = info->size;
+    uint32_t token;
+    if (info->sender <= 0 || !ptterm_va_start_unwrap(&message, &bytes, &token))
+        return;
+    if (!bytes && info->name == PTOS_VA_START) {
+        cancel_launch(app, info->sender, token);
+        return;
+    }
+    const char *program = ptterm_va_start_program(info->name, message, bytes);
+    if (!program)
+        return;
+    if (token) {
+        int32_t endpoint = mt_appl_peer_endpoint(info->sender, &app->aes);
+        if (endpoint < 0 || (uint32_t)endpoint != token)
+            return;
+    }
+
+    AesSession *session = top_session(app);
+    if (session)
+        app->current = session;
+    else
+        session = app->current;
+    bool new_window = !session || session->launch_peer || native_pty_slave_opened(session->pty) != 0;
+    if (new_window)
+        session = open_session(app);
+    if (session && !session->pty)
+        session->pty = native_pty_open(app->loop, session->terminal, session->view.rows, session->view.cols);
+    if (!session || !session->pty) {
+        reply_to_launch(app, info->sender, token, NULL);
+        return;
+    }
+
+    session->close_if_cancelled = new_window;
+    if (reply_to_launch(app, info->sender, token, native_pty_slave_path(session->pty)) == 0) {
+        session->launch_peer = info->sender;
+        session->launch_token = token;
+        set_title(app, session, program);
+        if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))
+            app->current = session;
+    } else if (native_pty_slave_opened(session->pty) == 0) {
+        release_offer(app, session);
+    } else {
+        clear_launch(session);
+    }
 }
 
 static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
@@ -105,6 +313,10 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
     /* AES handles provenance for lifecycle messages. */
     if (info->name == AP_TERM) {
         app->running = false;
+        return;
+    }
+    if (info->name == PTOS_VA_START || info->name == PTOS_VA_STARTVE) {
+        handle_va_start(app, info, message);
         return;
     }
     if (info->size != sizeof(words))
@@ -123,26 +335,28 @@ static void app_message(AesApp *app, const struct AES_MESSAGE_INFO *info,
             app->running = false;
         return;
     }
-    if (words[3] != app->window)
+    AesSession *session = find_session(app, words[3]);
+    if (!session)
         return;
 
     GRECT rect = {words[4], words[5], words[6], words[7]};
     switch (info->name) {
     case WM_REDRAW:
-        redraw(app, &rect);
+        session->view.repaint_all = true;
         break;
     case WM_MOVED:
     case WM_SIZED:
-        mt_wind_set_grect(app->window, WF_CURRXYWH, &rect, &app->aes);
+        set_window_bounds(app, session, &rect);
         break;
     case WM_FULLED:
-        toggle_full(app);
+        toggle_full(app, session);
         break;
     case WM_TOPPED:
-        mt_wind_set_int(app->window, WF_TOP, 0, &app->aes);
+        if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))
+            app->current = session;
         break;
     case WM_CLOSED:
-        app->running = false;
+        close_session(app, session);
         break;
     }
 }
@@ -159,8 +373,13 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
     if (!app->running)
         return;
     if (!app->show_about) {
-        if ((events & MU_KEYBD) && (output->key & 0xff) > 0 && (output->key & 0xff) < 0x80)
-            native_pty_key(app->pty, (uint8_t)output->key);
+        if ((events & MU_KEYBD) && (output->key & 0xff) > 0 && (output->key & 0xff) < 0x80) {
+            AesSession *session = top_session(app);
+            if (session) {
+                app->current = session;
+                native_pty_key(session->pty, (uint8_t)output->key);
+            }
+        }
         return;
     }
 
@@ -172,10 +391,7 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
 
 const char *aes_app_open(AesApp *app)
 {
-    GRECT desktop;
-    VDI_DISPLAY_METRICS display;
-
-    *app = (AesApp){.window = -1};
+    *app = (AesApp){0};
     app->id = mt_appl_init(&app->aes);
     if (app->id < 0)
         return "could not initialize AES";
@@ -185,14 +401,6 @@ const char *aes_app_open(AesApp *app)
     app->loop = aes_loop_create(&app->aes);
     if (!app->loop)
         return "could not allocate the AES event loop";
-    app->terminal = terminal_create(INITIAL_ROWS, INITIAL_COLS, NULL, NULL);
-    if (!app->terminal)
-        return "could not create the terminal model";
-    app->pty = native_pty_open(app->loop, app->terminal, INITIAL_ROWS, INITIAL_COLS);
-    if (!app->pty)
-        return "could not open a native PTY at V:/dev/ptmx";
-    snprintf(app->title, sizeof(app->title), "pt/Term - %s", native_pty_slave_path(app->pty));
-
     if (!mt_rsrc_load("PTTERM.RSC", &app->aes))
         return "could not load PTTERM.RSC";
     app->resource_loaded = true;
@@ -203,35 +411,55 @@ const char *aes_app_open(AesApp *app)
         return "could not install the pt/Term menu";
     app->menu_installed = true;
 
-    if (vdi_display_metrics(&display) != 0 || !mt_graf_surface_handle(&app->aes) ||
-        !mt_wind_get_grect(0, WF_WORKXYWH, &desktop, &app->aes))
-        return "could not query the GEM desktop";
+    AesSession *session = open_session(app);
+    if (!session)
+        return "could not open a terminal window and PTY";
+    vdi_terminal_draw(&session->view, session->terminal, session->window, &app->aes);
 
-    GRECT bounds = {desktop.g_x + desktop.g_w / 8, desktop.g_y + desktop.g_h / 8,
-                    desktop.g_w * 3 / 4, desktop.g_h * 3 / 4};
-    app->window = mt_wind_create_grect(NAME | CLOSER | FULLER | MOVER | SIZER, &desktop, &app->aes);
-    if (app->window < 0 || !mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes) ||
-        !mt_wind_open_grect(app->window, &bounds, &app->aes))
-        return "could not open the pt/Term window";
-    app->window_open = true;
     app->running = true;
     return NULL;
 }
 
 int32_t aes_app_step(AesApp *app, int64_t milliseconds)
 {
+    /* An endpoint can disappear while the terminal is idle and the slave has
+     * never been opened. Only unresolved offers need a periodic wakeup. */
+    enum { OFFER_CHECK_INTERVAL = 100 };
+    if (milliseconds < 0 || milliseconds > OFFER_CHECK_INTERVAL) {
+        for (AesSession *session = app->sessions; session; session = session->next)
+            if (session->launch_peer) {
+                milliseconds = OFFER_CHECK_INTERVAL;
+                break;
+            }
+    }
     struct EVNT_MULTI_OPTS options = {.milliseconds = milliseconds, .clicks = 1,
                                      .button_mask = LEFT_BUTTON,
                                      .button_state = app->button_down ? 0 : LEFT_BUTTON};
     uint32_t events = MU_MESAG | MU_KEYBD | MU_BUTTON;
     if (milliseconds >= 0)
         events |= MU_TIMER;
-    bool was_active = native_pty_active(app->pty);
     int32_t ready = aes_loop_step(app->loop, events, &options, app_event, app);
-    if (was_active && !native_pty_active(app->pty)) {
-        const char *status = native_pty_error(app->pty) ? "PTY I/O error" : "PTY disconnected";
-        snprintf(app->title, sizeof(app->title), "pt/Term - %s", status);
-        mt_wind_set_ptr(app->window, WF_NAME, app->title, &app->aes);
+    if (!app->running)
+        return ready;
+    for (AesSession *session = app->sessions, *next; session; session = next) {
+        next = session->next;
+        if (session->layout_failed) {
+            close_session(app, session);
+            if (!app->running)
+                return EGENRL;
+            continue;
+        }
+        if (session->pty && !native_pty_active(session->pty)) {
+            set_title(app, session, native_pty_error(session->pty) ? "PTY I/O error" : "PTY disconnected");
+            native_pty_close(session->pty);
+            session->pty = NULL;
+            clear_launch(session);
+        } else if (abandoned_offer(app, session)) {
+            release_offer(app, session);
+            continue;
+        }
+        if (!app->show_about)
+            vdi_terminal_draw(&session->view, session->terminal, session->window, &app->aes);
     }
     return ready;
 }
@@ -239,18 +467,12 @@ int32_t aes_app_step(AesApp *app, int64_t milliseconds)
 void aes_app_close(AesApp *app)
 {
     finish_about(app);
-    if (app->window_open)
-        mt_wind_close(app->window, &app->aes);
-    if (app->window >= 0)
-        mt_wind_delete(app->window, &app->aes);
+    while (app->sessions)
+        close_session(app, app->sessions);
     if (app->menu_installed)
         mt_menu_bar(app->menu, MENU_REMOVE, &app->aes);
     if (app->resource_loaded)
         mt_rsrc_free(&app->aes);
-    if (app->pty)
-        native_pty_close(app->pty);
-    if (app->terminal)
-        terminal_destroy(app->terminal);
     if (app->loop)
         aes_loop_destroy(app->loop);
     if (app->id >= 0)

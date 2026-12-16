@@ -47,16 +47,20 @@ def check_console(command, log):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the ARM AES and MU_IO probe in a pTOS guest.")
-    parser.add_argument("ptos", type=Path, help="pTOS checkout with virt-arm.elf built")
-    parser.add_argument("package", type=Path, help="staged ARM pt/Term package")
+    parser = argparse.ArgumentParser(description="Run the native AES and MU_IO probe in a pTOS guest.")
+    parser.add_argument("ptos", type=Path, help="pTOS checkout with the guest kernel built")
+    parser.add_argument("package", type=Path, help="staged pt/Term package for the guest")
     parser.add_argument("probe", type=Path, help="native TESTAES.PRG executable")
+    parser.add_argument("--target", choices=("arm", "m68k", "x32"), default="arm")
+    parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
+    parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--log", type=Path, default=Path("build/qemu/serial.log"))
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
 
     try:
-        kernel = args.ptos / "virt-arm.elf"
+        kernels = {"arm": "virt-arm.elf", "m68k": "virt-m68k.elf", "x32": "pc-x86_64.efi"}
+        kernel = args.ptos / kernels[args.target]
         if not kernel.is_file():
             raise FileNotFoundError(f"missing pTOS guest kernel {kernel}")
 
@@ -71,23 +75,42 @@ def main():
             program.mkdir()
             for filename in ("PTTERM.PRG", "PTTERM.RSC"):
                 shutil.copyfile(args.package / filename, program / filename)
+            shutil.copyfile(args.probe, program / "PROBE.TTP")
             # Install the platform runtime on the guest disk, outside the app package.
             gems = disk.parent / "GEMSYS"
             shutil.copytree(args.ptos / "obj/ldso/runtime/GEMSYS", gems)
+            files = [auto, program, gems]
+            if args.target == "x32":
+                efi = disk.parent / "EFI"
+                (efi / "BOOT").mkdir(parents=True)
+                shutil.copyfile(kernel, efi / "BOOT/BOOTX64.EFI")
+                files.append(efi)
+                variables = disk.parent / "vars.fd"
+                shutil.copyfile(args.ovmf_vars, variables)
+                guest = [
+                    "qemu-system-x86_64", "-machine", "pc", "-cpu", "qemu64,+pdpe1gb", "-m", "256",
+                    "-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf_code}",
+                    "-drive", f"if=pflash,format=raw,file={variables}",
+                    "-drive", f"format=raw,file={disk}",
+                ]
+            else:
+                arm = args.target == "arm"
+                guest = [
+                    f"qemu-system-{args.target}", "-M", "virt,highmem=off" if arm else "virt",
+                    "-cpu", "cortex-a7" if arm else "m68040", "-m", "128", "-kernel", kernel,
+                    "-global", "virtio-mmio.force-legacy=false",
+                    "-drive", f"if=none,id=hd0,format=raw,file={disk}",
+                    "-device", "virtio-blk-device,drive=hd0", "-device", "virtio-gpu-device",
+                ]
             subprocess.run(
-                ["sh", args.ptos / "tools/mkhdisk.sh", disk, "33554432", auto, program, gems],
+                ["sh", args.ptos / "tools/mkhdisk.sh", disk, "33554432", *files],
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
             )
 
             check_console([
-                "qemu-system-arm", "-M", "virt,highmem=off", "-cpu", "cortex-a7",
-                "-m", "128", "-kernel", kernel,
-                "-global", "virtio-mmio.force-legacy=false",
-                "-drive", f"if=none,id=hd0,format=raw,file={disk}",
-                "-device", "virtio-blk-device,drive=hd0",
-                "-device", "virtio-gpu-device", "-nic", "none",
+                *guest, "-nic", "none",
                 "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
             ], args.log)
     except subprocess.CalledProcessError as error:
@@ -96,7 +119,7 @@ def main():
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"QEMU smoke test failed: {error}. Serial log: {args.log}\n")
 
-    print(f"pTOS ARM guest ran the pt/Term probe. Serial log: {args.log}")
+    print(f"pTOS {args.target} guest ran the pt/Term probe. Serial log: {args.log}")
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ written to the PTY. Queue overflow fails the session and preserves bytes
 already queued. Grid size is capped at 200 rows, 256 columns and 32,768 cells.
 The model exposes screen cells, cursor, palette and completed titles, and
 forwards damage, moves, bell, resize, terminal properties and scrollback hooks.
-The application will supply scrollback storage and rendering.
+The model exposes hooks for future scrollback storage.
 
 `make test` covers split text and control input, Unicode widths and combining
 marks, colors, alternate screen, resize, scrollback callbacks, generated
@@ -92,8 +92,8 @@ replies back to the slave. The backend watches the nonblocking master
 through `MU_IO` and drains final output before closing after hangup.
 
 Starting shells with controlling terminals and job control depends on
-[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178). The native
-app currently exposes the slave for an external peer.
+[pTOS #1178](https://github.com/kelihlodversson/pTOS/issues/1178).
+pTOS connects standard input, output and error to the PTY on a routed launch.
 
 ## AES event loop
 
@@ -105,22 +105,61 @@ interests with `aes_loop_set_events`, and remove it before closing with
 including error, hangup and invalid descriptor. It should perform bounded
 nonblocking work. The native application waits without a timer when idle.
 
+## Terminal display
+
+pt/Term draws into the AES window's retained back buffer with a virtual
+VDI workstation. Window resize recalculates the cell grid and the PTY
+window size. Incoming PTY output repaints the affected rows in one update,
+including the old and new cursor positions. Scrolls repaint from the model.
+The display uses libvterm's default, indexed and RGB colors and draws bold,
+underline, reverse, conceal and strike attributes. The cursor is a steady bar.
+
+The built-in pTOS bitmap font supplies the fixed-width glyphs. Unicode
+characters outside its repertoire use the font's replacement glyph. Wide
+characters reserve their terminal cells. Combining marks stay in the model
+until the renderer supports a font with combining glyphs.
+
 ### Run
 
 Copy the program and resource into the same directory on a pTOS volume.
 Use a graphical pTOS installation that provides libaes, libvdi and their
 runtime dependencies in the target-specific `GEMSYS/LIB` directory. Open `PTTERM.PRG` from the GEM desktop.
 
+For console launches through `shel_write`, set `TOSRUN=C:\\PTTERM\\PTTERM.PRG`
+in the desktop's environment on a pTOS build with `TOSRUN` support. AES sends
+`VA_START` or the native `VA_STARTVE` directly to a running pt/Term and
+starts pt/Term if it is absent.
+A busy window stays open and pt/Term opens a new window for the incoming
+session in the same process. Each window has its own PTY and terminal state.
+Keyboard input follows the frontmost window, and closing one window ends
+only its session. `VA_STARTVE` carries the program path and one
+NUL-terminated string per argument. `shel_writeve` sends its `argv`
+directly, including empty arguments and literal quotes. `shel_write`
+includes the original GEMDOS tail alongside the parsed arguments. If the
+data exceeds the AES message limit, `VA_START` carries the program path.
+pt/Term returns
+the PTY slave path in `AV_STARTED`, and AES starts the console program with
+its original arguments, environment and working directory.
+
 ## QEMU smoke test
 
-The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
+The Ubuntu jobs run `TESTAES.PRG` in ARM, m68k and x32 pTOS desktop guests.
 The test exercises simultaneous AES messages and pipe I/O, hangup, a
 reused descriptor numbered 40000, menu dispatch and window resize. With a
-real PTY pair it checks slave-to-libvterm output, master-to-slave keyboard
+real PTY pair it checks glyph and color pixels in the AES back buffer,
+master-to-slave keyboard
 bytes and cursor replies, and final output after hangup. It also launches
 the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
 through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime
 in `GEMSYS`. CI uploads `build/qemu/serial.log`.
+The probe also launches a console program through `shel_write` and `TOSRUN`
+on a cold start, in an existing idle window, and while a session is still
+running. It checks separate PTY replies in both windows under the same AES
+application ID. It closes the newer window and verifies that the original
+session continues. The probe checks arguments, working directory,
+environment and the program's exit status. It also checks that closing
+the launcher's AES endpoint releases an unopened PTY and preserves a PTY
+whose slave is already open.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
 mtools installed, run:
@@ -130,6 +169,10 @@ make -C "$PTOS" -j2 virt-arm.elf
 make TARGET=arm stage build/arm/TESTAES.PRG
 python3 tests/smoke-qemu.py "$PTOS" dist/arm build/arm/TESTAES.PRG
 ```
+
+For m68k or x32, pass `--target m68k` or `--target x32` and supply the
+corresponding package and probe. Build `virt-m68k.elf` or `pc-x86_64.efi`
+from the matching desktop configuration. The x32 guest uses OVMF.
 
 The [project roadmap](https://github.com/kelihlodversson/pt-term/issues/1)
 tracks libvterm, PTYs, the AES event loop and the VDI renderer.

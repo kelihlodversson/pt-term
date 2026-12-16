@@ -3,21 +3,33 @@
 #define PTTERM_AES_APP_H
 
 #include "native_pty.h"
+#include "vdi_terminal.h"
+
+typedef struct AesSession {
+    struct AesSession *next;
+    Terminal *terminal;
+    NativePty *pty;
+    VdiTerminal view;
+    char title[48];
+    short window;
+    short launch_peer;
+    uint32_t launch_token;
+    bool window_open;
+    bool close_if_cancelled;
+    bool layout_failed;
+} AesSession;
 
 typedef struct {
     AESGLOBAL aes;
     AesLoop *loop;
-    Terminal *terminal;
-    NativePty *pty;
-    char title[48];
+    AesSession *sessions;
+    AesSession *current;
     OBJECT *menu;
     OBJECT *about;
     GRECT about_bounds;
     short id;
-    short window;
     bool resource_loaded;
     bool menu_installed;
-    bool window_open;
     bool running;
     bool show_about;
     bool button_down;
