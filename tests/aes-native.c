@@ -369,6 +369,25 @@ static bool expect_window(AesApp *app, const GRECT *expected)
     return false;
 }
 
+static bool check_physical_bios_console(void)
+{
+    static const char marker[] = "\r\npt/Term physical BIOS tab\tOK\r\n";
+    gemdos_fd_t saved = Fdup(-1);
+    gemdos_fd_t physical = Fopen("V:/dev/con", O_RDWR);
+
+    VERIFY(saved >= 0 && physical >= 0 && Fforce(-1, physical) == 0 && Fclose(physical) == 0);
+    for (size_t i = 0; i < sizeof(marker) - 1; ++i)
+        VERIFY(Bconout(2, marker[i]) == 1);
+    physical = Fopen("V:/dev/con", O_RDONLY);
+    VERIFY(physical >= 0 && Fforce(-1, physical) == 0 && Fclose(physical) == 0);
+    VERIFY(Bcostat(2) == 0 && Bconout(2, 'x') == EACCDN);
+    physical = Fopen("V:/dev/con", O_WRONLY);
+    VERIFY(physical >= 0 && Fforce(-1, physical) == 0 && Fclose(physical) == 0);
+    VERIFY(Bconstat(2) == 0 && Bconin(2) == EACCDN);
+    VERIFY(Fforce(-1, saved) == 0 && Fclose(saved) == 0);
+    return true;
+}
+
 static bool check_app(AesApp *app)
 {
     AesSession *session = app->sessions;
@@ -1141,7 +1160,7 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1)
         return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
-    if (!check_wait() || !check_va_start_payload())
+    if (!check_wait() || !check_va_start_payload() || !check_physical_bios_console())
         return EXIT_FAILURE;
 
     AesApp app;
