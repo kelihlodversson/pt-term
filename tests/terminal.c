@@ -449,6 +449,11 @@ static void test_kitty_keyboard(void)
     feed(ansi, "\x1b[<99u\x1b[?u");
     expect_keyboard_output(ansi, "\x1b[?0u");
 
+    /* As in kitty, leaving either screen preserves its stack until a pop or reset. */
+    feed(ansi, "\x1b[?1049h\x1b[>1u\x1b[?1049l\x1b[?u"
+               "\x1b[?1049h\x1b[?u\x1b[<u\x1b[?u\x1b[?1049l\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u\x1b[?1u\x1b[?0u\x1b[?0u");
+
     /* A full stack evicts the oldest entry, and invalid requests do not opt in. */
     feed(ansi, "\x1b[>1u");
     for (int i = 0; i < 16; ++i)
