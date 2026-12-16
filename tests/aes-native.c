@@ -497,6 +497,20 @@ static bool defer_foreground_successor(short leader)
     return true;
 }
 
+static bool check_signal_pause_mask(void)
+{
+    unsigned long mask = (1UL << MINT_SIGTSTP) | (1UL << MINT_SIGUSR1);
+    short self = Pgetpid();
+
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == self);
+    VERIFY(Psignal(MINT_SIGUSR1, catch_terminal_signal) >= 0);
+    VERIFY(Psigblock(mask) >= 0 && Pkill(self, MINT_SIGTSTP) == 0);
+    Psigpause(0);
+    VERIFY(terminal_signals & (1UL << MINT_SIGUSR1));
+    VERIFY(Psigsetmask(0) == (long)mask);
+    return true;
+}
+
 static bool check_job_control(short leader)
 {
     int32_t group;
@@ -507,6 +521,21 @@ static bool check_job_control(short leader)
     VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == EPERM);
     VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, Pgetppid(), 0) == ESRCH);
     VERIFY(Psetpgrp(0, 0) == leader);
+    VERIFY(Pseteuid(480) == 480);
+    VERIFY(Psetpgrp(Pgetppid(), -2) == foreign_group);
+    VERIFY(Pseteuid(0) == 0);
+    long paused = Pfork();
+    VERIFY(paused >= 0);
+    if (!paused)
+        _exit(check_signal_pause_mask() ? LAUNCH_PROBE_EXIT : EXIT_FAILURE);
+    VERIFY(Pwaitpid(paused, PTOS_WAIT_UNTRACED, NULL) ==
+           ((paused << 16) | PTOS_WAIT_STOPPED(MINT_SIGTSTP)));
+    VERIFY(Pkill(paused, MINT_SIGCONT) == 0);
+    VERIFY(Fpoll_time64(NULL, 0, 50) == 0);
+    VERIFY(Pwaitpid(paused, PTOS_WAIT_NOHANG, NULL) == 0);
+    VERIFY(Pkill(paused, MINT_SIGUSR1) == 0);
+    VERIFY(Pwaitpid(paused, 0, NULL) == ((paused << 16) | LAUNCH_PROBE_EXIT));
+
     long child = Pfork();
     VERIFY(child >= 0);
     if (!child) {
