@@ -441,6 +441,37 @@ static bool check_packaged_program(void)
 enum { LAUNCH_PROBE_EXIT = 37 };
 
 #ifdef PTOS_JOB_GETSID
+static bool check_stop_before_entry(long child)
+{
+    VERIFY(child > 0);
+    VERIFY(Pkill(child, 0) == 0);
+    VERIFY(Pkill(child, MINT_SIGSTOP) == 0);
+    VERIFY(Pwaitpid(child, PTOS_WAIT_UNTRACED | PTOS_WAIT_NOHANG, NULL) ==
+           ((child << 16) | PTOS_WAIT_STOPPED(MINT_SIGSTOP)));
+    VERIFY(Pkill(child, MINT_SIGKILL) == 0);
+    VERIFY(Pwaitpid(child, 0, NULL) == ((child << 16) | (MINT_SIGKILL << 8)));
+    VERIFY(Pjobcontrol(PTOS_JOB_GETPGID, child, 0) == ESRCH);
+    VERIFY(Psetpgrp(child, -1) == EFILNF);
+    return true;
+}
+
+static bool check_queued_job_signals(void)
+{
+    const char *args[] = {launch_probe_path, "must-not-run", NULL};
+    const char *env[] = {NULL};
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)launch_probe_path, .argv = (uintptr_t)args,
+        .envp = (uintptr_t)env, .process_fd = -1,
+    };
+
+    VERIFY(check_stop_before_entry(PexecveStart(&launch)));
+    long child = Pfork();
+    if (!child)
+        _exit(EXIT_FAILURE);
+    VERIFY(check_stop_before_entry(child));
+    return true;
+}
+
 static bool check_job_control(short leader)
 {
     int32_t group;
@@ -448,6 +479,8 @@ static bool check_job_control(short leader)
     char input;
     short foreign_group = Pjobcontrol(PTOS_JOB_GETPGID, Pgetppid(), 0);
     VERIFY(foreign_group > 0 && foreign_group != leader);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == EACCDN);
+    VERIFY(Psetpgrp(0, 0) == leader);
     long child = Pfork();
     VERIFY(child >= 0);
     if (!child) {
@@ -780,6 +813,7 @@ static bool check_tosrun(void)
     VERIFY(check_offer_teardown(&aes, peer));
     VERIFY(check_overlapping_launches(&aes, peer, &launch, env));
 #ifdef PTOS_JOB_GETSID
+    VERIFY(check_queued_job_signals());
     char *job[] = {program, "two words", "job", NULL};
     short job_pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL, &launch, job, env, &aes);
     VERIFY(job_pid > 0);
@@ -802,6 +836,8 @@ int main(int argc, char **argv)
 #ifdef PTOS_JOB_GETSID
     if (argc == 2 && !strcmp(argv[1], "signals"))
         return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "must-not-run"))
+        return EXIT_FAILURE;
 #endif
     if (argc > 1)
         return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
