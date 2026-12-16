@@ -14,6 +14,10 @@ selected settings when you switch windows.
   `EMUCON.TOS` launch selects Atari emulation immediately in Auto. Atari
   VT52 understands the Atari console sequences, ANSI CSI/OSC sequences,
   and TosWin2's ANSI color sequences `ESC 3` and `ESC 4`.
+  For EmuCON sessions, Auto suppresses cursor-key escapes during raw input
+  to preserve the BIOS line editor's keyboard behavior.
+  Choose **ANSI** or **Atari VT52** to send that protocol's arrow keys to
+  raw-mode commands started in EmuCON.
 - **Encoding** offers **Auto**, **UTF-8** and **Atari ST**. Auto identifies
   the encoding from the first non-ASCII text it can classify. ASCII works
   in both encodings. For ambiguous output or programs that mix encodings,

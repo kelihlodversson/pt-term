@@ -81,6 +81,7 @@ jobs:
           grep -Fq 'TOSRUN job-control probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON resize and near-edge editing probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON external command terminal modes probe passed' build/qemu/serial.log
+          grep -Fq 'EmuCON raw foreground arrow keys probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON Atari ST text probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON UTF-8 keyboard input and redraw probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON interrupted read and BIOS hangup probe passed' build/qemu/serial.log

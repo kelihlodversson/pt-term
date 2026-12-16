@@ -218,11 +218,14 @@ bool native_pty_set_emucon(NativePty *pty)
     return true;
 }
 
-static bool emucon_editor(const NativePty *pty)
+static bool suppress_legacy_emucon_arrows(const NativePty *pty)
 {
     struct ptos_termios settings;
 
-    return pty->emucon && Fcntl(pty->master, (long)(uintptr_t)&settings, PTOS_TCGETS) == 0 &&
+    /* Auto preserves compatibility with the BIOS editor. Explicit
+     * terminal modes send cursor keys to the PTY in their own protocol. */
+    return pty->emucon && terminal_mode(pty->terminal) == TERMINAL_MODE_AUTO &&
+           Fcntl(pty->master, (long)(uintptr_t)&settings, PTOS_TCGETS) == 0 &&
            settings.lflag == 0;
 }
 
@@ -240,7 +243,7 @@ void native_pty_key(NativePty *pty, uint8_t character)
 
 void native_pty_arrow(NativePty *pty, VTermKey key)
 {
-    if (!native_pty_active(pty) || pty->draining || emucon_editor(pty))
+    if (!native_pty_active(pty) || pty->draining || suppress_legacy_emucon_arrows(pty))
         return;
 
     if (!terminal_key(pty->terminal, key, VTERM_MOD_NONE)) {

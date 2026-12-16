@@ -380,6 +380,30 @@ static bool probe_emucon_command(void)
     return true;
 }
 
+static bool probe_emucon_arrows(void)
+{
+    static const char *const expected[] = {"\x1b[A", "\x1b" "C"};
+    static const char ready[] = "]}";
+    struct ptos_termios saved;
+
+    VERIFY(Fcntl(0, (long)(uintptr_t)&saved, PTOS_TCGETS) == 0);
+    VERIFY(set_raw(0));
+    for (size_t i = 0; i < sizeof(expected) / sizeof(*expected); ++i) {
+        char input[3];
+        size_t length = strlen(expected[i]), received = 0;
+
+        VERIFY(Fwrite(1, 1, ready + i) == 1);
+        while (received < length) {
+            long count = Fread(0, length - received, input + received);
+            VERIFY(count > 0);
+            received += (size_t)count;
+        }
+        VERIFY(!memcmp(input, expected[i], length));
+    }
+    VERIFY(Fcntl(0, (long)(uintptr_t)&saved, PTOS_TCSETS) == 0);
+    return Fwrite(1, 9, "ARROWS&\r\n") == 9;
+}
+
 static bool probe_emucon_quit(void)
 {
     char input;
@@ -1011,6 +1035,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
 
     VTermPos prompt = terminal_cursor(terminal);
+    native_pty_arrow(pty, VTERM_KEY_UP);
     native_pty_key(pty, 'x');
     native_pty_key(pty, 0x7f);  /* The routed terminal reserves DEL for Delete. */
     native_pty_key(pty, 'y');
@@ -1055,6 +1080,18 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
     VERIFY(emucon_has_glyph(terminal, ROWS, NARROW_COLS, '!'));
     puts("EmuCON external command terminal modes probe passed");
+
+    emucon_type(pty, "probe emucon-arrows\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, ']'));
+    terminal_set_mode(terminal, TERMINAL_MODE_ANSI);
+    native_pty_arrow(pty, VTERM_KEY_UP);
+    VERIFY(emucon_cursor(loop, terminal, -1, '}'));
+    terminal_set_mode(terminal, TERMINAL_MODE_ATARI_VT52);
+    native_pty_arrow(pty, VTERM_KEY_RIGHT);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>') &&
+           emucon_has_glyph(terminal, ROWS, NARROW_COLS, '&'));
+    terminal_set_mode(terminal, TERMINAL_MODE_AUTO);
+    puts("EmuCON raw foreground arrow keys probe passed");
 
     emucon_type(pty, "probe emucon-quit\r");
     VERIFY(emucon_cursor(loop, terminal, -1, ']'));
@@ -1278,6 +1315,8 @@ int main(int argc, char **argv)
         return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "emucon-cooked"))
         return probe_emucon_command() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "emucon-arrows"))
+        return probe_emucon_arrows() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "emucon-quit"))
         return probe_emucon_quit() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "must-not-run"))
