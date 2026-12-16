@@ -943,6 +943,16 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     long pid = PexecveStart(&launch);
     VERIFY(Fclose(slave) == 0 && pid > 0);
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+
+    VTermPos prompt = terminal_cursor(terminal);
+    native_pty_key(pty, 'x');
+    native_pty_key(pty, 0x7f);  /* The routed terminal reserves DEL for Delete. */
+    native_pty_key(pty, 'y');
+    VERIFY(emucon_cursor(loop, terminal, prompt.row, 'y') &&
+           terminal_cursor(terminal).col == prompt.col + 2);
+    native_pty_key(pty, 3);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+
     int row = terminal_cursor(terminal).row;
     emucon_type(pty, line);
     native_pty_key(pty, 0xe9);  /* U+00E9, sent as UTF-8 by the PTY client. */
@@ -973,7 +983,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
 
     emucon_type(pty, "probe emucon-cooked\r");
     VERIFY(emucon_cursor(loop, terminal, -1, ']'));
-    emucon_type(pty, "q\r");
+    emucon_type(pty, "x\bq\r");
     VERIFY(emucon_cursor(loop, terminal, -1, '}'));
     native_pty_key(pty, 3);
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
@@ -990,6 +1000,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     puts("EmuCON resize and near-edge editing probe passed");
     return true;
 }
+
 static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
 {
     enum { ROWS = 12, COLS = 24 };
@@ -1000,7 +1011,8 @@ static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
     Terminal *terminal = terminal_create(ROWS, COLS, NULL, NULL);
     VERIFY(loop && terminal);
     NativePty *pty = native_pty_open(loop, terminal, ROWS, COLS);
-    VERIFY(pty && native_pty_set_emucon(pty));
+    VERIFY(pty);
+    terminal_set_vt52(terminal, true);
     gemdos_fd_t slave = Fopen(native_pty_slave_path(pty), O_RDWR);
     gemdos_fd_t physical = Fdup(-1);
     VERIFY(slave >= 0 && physical >= 0 && Fforce(-1, slave) == 0);
@@ -1019,6 +1031,11 @@ static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
     native_pty_key(pty, 'x');
     VERIFY(emucon_cursor(loop, terminal, prompt.row, 'x') &&
            terminal_cursor(terminal).col == prompt.col + 1);
+    /* A generic PTY uses DEL as its configured erase byte. */
+    native_pty_key(pty, 0x7f);
+    VERIFY(emucon_cursor(loop, terminal, prompt.row, '>') &&
+           terminal_cursor(terminal).col == prompt.col);
+    puts("EmuCON PTY erase character probe passed");
 
     native_pty_close(pty);
     long status = 0;

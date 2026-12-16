@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: 0b23bd61eb490bd8f77ae0f4f7c896eca0c39f62 # pt/OS #1197
+          ref: 84c081a9cc30e50c0c14d6b3b3b4ec6ded32dc46 # pt/OS #1197
           path: build/ptos-sdk-source
           persist-credentials: false
       - name: Build and install the pt/OS GEM development files
@@ -84,6 +84,7 @@ jobs:
           grep -Fq 'EmuCON Atari ST text probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON UTF-8 keyboard input and redraw probe passed' build/qemu/serial.log
           grep -Fq 'EmuCON interrupted read and BIOS hangup probe passed' build/qemu/serial.log
+          grep -Fq 'EmuCON PTY erase character probe passed' build/qemu/serial.log
       - name: Upload the QEMU console log
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -202,7 +202,15 @@ bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols)
 
 bool native_pty_set_emucon(NativePty *pty)
 {
-    if (!native_pty_active(pty))
+    struct ptos_termios settings;
+
+    if (!native_pty_active(pty) ||
+        Fcntl(pty->master, (long)(uintptr_t)&settings, PTOS_TCGETS) != 0)
+        return false;
+    /* GEM supplies BS for Backspace and DEL for Delete. Keep them distinct
+     * in EmuCON, and let cooked child commands erase with the same key. */
+    settings.cc[PTOS_PTY_VERASE] = '\b';
+    if (Fcntl(pty->master, (long)(uintptr_t)&settings, PTOS_TCSETS) != 0)
         return false;
     pty->emucon = true;
     terminal_set_vt52(pty->terminal, true);
