@@ -296,6 +296,17 @@ static bool check_native_pty(AesApp *app)
     VERIFY(check_drawn_cells(app));
     VERIFY(check_window_modes(app));
 
+    static const char kitty[] = "\x1b[>1u\x1b[?u";
+    static const char pop[] = "\x1b[<u\x1b[?u";
+    VERIFY(Fwrite(slave, sizeof(kitty) - 1, kitty) == sizeof(kitty) - 1);
+    VERIFY(expect_pty_output(app, slave, "\x1b[?1u"));
+    /* Test the same Atari keypad scan with and without a text byte. */
+    native_pty_aes_key(session->pty, 0x6d31, 0);
+    native_pty_aes_key(session->pty, 0x6d00, 0);
+    VERIFY(expect_pty_output(app, slave, "1\x1b[57400u"));
+    VERIFY(Fwrite(slave, sizeof(pop) - 1, pop) == sizeof(pop) - 1);
+    VERIFY(expect_pty_output(app, slave, "\x1b[?0u"));
+
     VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, 3, 8}));
     for (int i = 0; i < 16 && !app->show_about; ++i)
         VERIFY(aes_app_step(app, 0) >= 0);
@@ -556,13 +567,12 @@ static bool check_packaged_pty(AESGLOBAL *aes)
 
     puts("CSI u mode ready for QEMU keyboard input");
     fflush(stdout);
-    static const char keys[] = "\x1b[27u\x1b[105;5u\t\x1b[97;3u"
-                               "\x1b[1;2A\x1b[13~\x1b[14;2~\x1b[3~\x7f" "a"
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[27u\x1b[105;5u\t\x1b[97;3u"
+                                            "\x1b[1;2A\x1b[13~\x1b[14;2~\x1b[3~\x7f" "a"));
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[9;5u\x1b[13;2u\x1b[127;5u\r"));
 #if defined(__x86_64__)
-                               "\x1b[23~\x1b[24~"
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[23~\x1b[24~"));
 #endif
-                               ;
-    VERIFY(expect_packaged_reply(aes, slave, keys));
 
     VERIFY(Fwrite(slave, sizeof(pop) - 1, pop) == sizeof(pop) - 1);
     VERIFY(expect_packaged_reply(aes, slave, "\x1b[?0u"));

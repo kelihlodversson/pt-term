@@ -67,7 +67,8 @@ def check_console(command, log, qmp, target, exercise_emucon, screenshot):
                         message = line.rstrip(b"\r")
                         if message == KITTY_READY:
                             keys = ["esc", ("ctrl", "i"), "tab", ("alt", "a"), ("shift", "up"),
-                                    "f3", ("shift", "f4"), "delete", "backspace", "a"]
+                                    "f3", ("shift", "f4"), "delete", "backspace", "a",
+                                    ("ctrl", "tab"), ("shift", "ret"), ("ctrl", "backspace"), "ret"]
                             if target == "x32":
                                 keys += ["f11", "f12"]
                             send_keys(qmp, keys)

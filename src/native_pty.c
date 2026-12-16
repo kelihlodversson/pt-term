@@ -234,7 +234,7 @@ void native_pty_key(NativePty *pty, uint8_t character)
     if (!native_pty_active(pty) || pty->draining)
         return;
 
-    if (!terminal_atari_key(pty->terminal, character)) {
+    if (!terminal_atari_key(pty->terminal, character, VTERM_MOD_NONE)) {
         finish(pty, EGENRL);
         return;
     }
@@ -362,28 +362,30 @@ void native_pty_aes_key(NativePty *pty, uint16_t key, uint16_t state)
     if (state & K_ALT)
         modifiers |= VTERM_MOD_ALT;
 
+    /* IKBD offsets the numeric row's scan codes for Alt combinations. */
+    if (scan >= 0x78 && scan <= 0x83) {
+        scan -= 0x76;
+        modifiers |= VTERM_MOD_ALT;
+    }
     VTermKey function = atari_function_key(scan, &modifiers);
+    VTermModifier control = modifiers & (VTERM_MOD_ALT | VTERM_MOD_CTRL);
+    bool has_text = byte >= ' ' && byte != 0x7f;
+    bool keypad_text = function >= VTERM_KEY_KP_0 && function <= VTERM_KEY_KP_EQUAL &&
+                       has_text && !control;
     bool ok;
-    if (function != VTERM_KEY_NONE) {
+    if (function != VTERM_KEY_NONE && !keypad_text) {
         ok = terminal_key(pty->terminal, function, modifiers);
     } else {
-        /* Alt+top-row keys have their scan codes offset by IKBD. An Alt
-         * combination that produces a non-ASCII character stays text. */
-        if (scan >= 0x78 && scan <= 0x83) {
-            scan -= 0x76;
-            modifiers |= VTERM_MOD_ALT;
-        }
-        VTermModifier control = modifiers & (VTERM_MOD_ALT | VTERM_MOD_CTRL);
-        long base = scan && byte < 0x80 && control ? lookup_key(scan, false) : 0;
+        long base = scan && control ? lookup_key(scan, false) : 0;
         /* An alternate key table can turn Alt into a text-producing key,
          * for example Alt+Q into '@'. Keep the text in that case. */
-        if (control == VTERM_MOD_ALT && byte >= ' ' && byte < 0x7f &&
-            byte != base && byte != lookup_key(scan, modifiers & VTERM_MOD_SHIFT))
+        if (control == VTERM_MOD_ALT && has_text && byte != base &&
+            byte != lookup_key(scan, modifiers & VTERM_MOD_SHIFT))
             base = 0;
-        if (base >= ' ' && base < 0x7f)
-            ok = terminal_unichar(pty->terminal, (uint32_t)base, modifiers);
+        if (base >= ' ' && base <= UINT8_MAX && base != 0x7f)
+            ok = terminal_atari_key(pty->terminal, (uint8_t)base, modifiers);
         else if (byte)
-            ok = terminal_atari_key(pty->terminal, byte);
+            ok = terminal_atari_key(pty->terminal, byte, VTERM_MOD_NONE);
         else
             return;
     }

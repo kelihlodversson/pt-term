@@ -35,7 +35,7 @@ bool terminal_end_input(Terminal *terminal);
  * means the caller must drain the output queue before retrying. */
 bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, size_t *consumed);
 bool terminal_kitty_keyboard(const Terminal *terminal);
-bool terminal_atari_key(Terminal *terminal, uint8_t byte);
+bool terminal_atari_key(Terminal *terminal, uint8_t byte, VTermModifier modifiers);
 bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers);
 bool terminal_unichar(Terminal *terminal, uint32_t codepoint, VTermModifier modifiers);
 

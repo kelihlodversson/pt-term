@@ -354,9 +354,9 @@ static void test_session_modes(void)
     feed(atari, "\\\x1bZ");
     CHECK(!strcmp(terminal_title(atari), "Atari"));
     CHECK(terminal_key(atari, VTERM_KEY_RIGHT, VTERM_MOD_NONE));
-    CHECK(terminal_atari_key(atari, 0x82));
+    CHECK(terminal_atari_key(atari, 0x82, VTERM_MOD_NONE));
     CHECK(terminal_output(atari, &output) == 6 && !memcmp(output, "\x1b/Z\x1b" "C\x82", 6));
-    CHECK(terminal_atari_key(ansi, 0x82));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
     CHECK(terminal_output(ansi, &output) == 2 && !memcmp(output, "\xc3\xa9", 2));
 
     terminal_set_mode(atari, TERMINAL_MODE_ANSI);
@@ -424,10 +424,18 @@ static void test_kitty_keyboard(void)
     CHECK(terminal_unichar(ansi, 'i', VTERM_MOD_CTRL));
     CHECK(terminal_key(ansi, VTERM_KEY_TAB, VTERM_MOD_NONE));
     CHECK(terminal_unichar(ansi, '[', VTERM_MOD_ALT | VTERM_MOD_SHIFT));
+    CHECK(terminal_key(ansi, VTERM_KEY_TAB, VTERM_MOD_CTRL));
+    CHECK(terminal_key(ansi, VTERM_KEY_ENTER, VTERM_MOD_SHIFT));
     CHECK(terminal_key(ansi, VTERM_KEY_BACKSPACE, VTERM_MOD_CTRL));
     CHECK(terminal_key(ansi, VTERM_KEY_KP_ENTER, VTERM_MOD_NONE));
-    CHECK(terminal_atari_key(ansi, 0x82));
-    expect_keyboard_output(ansi, "\x1b[27u\x1b[105;5u\t\x1b[91;4u\b\x1b[57414u\xc3\xa9");
+    CHECK(terminal_unichar(ansi, 0x00e9, VTERM_MOD_CTRL | VTERM_MOD_SHIFT));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
+    expect_keyboard_output(ansi, "\x1b[27u\x1b[105;5u\t\x1b[91;4u\x1b[9;5u\x1b[13;2u"
+                                 "\x1b[127;5u\x1b[57414u\x1b[233;6u\xc3\xa9");
+    CHECK(terminal_set_encoding(ansi, TERMINAL_ENCODING_ATARI_ST));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_CTRL));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
+    expect_keyboard_output(ansi, "\x1b[233;5u\x82");
 
     /* Other sessions and the alternate screen start independently. */
     feed(other, "\x1b[?u");

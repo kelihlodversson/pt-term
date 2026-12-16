@@ -738,16 +738,16 @@ bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, s
     return feed_bytes(terminal, bytes, length, consumed, true);
 }
 
-bool terminal_atari_key(Terminal *terminal, uint8_t byte)
+bool terminal_atari_key(Terminal *terminal, uint8_t byte, VTermModifier modifiers)
 {
-    if (effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST) {
+    if (!modifiers && effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST) {
         if (!terminal->vterm || terminal->output_overflow)
             return false;
         char key = (char)byte;
         enqueue_output(&key, 1, terminal);
         return !terminal->output_overflow;
     }
-    return terminal_unichar(terminal, atari_codepoint(byte), VTERM_MOD_NONE);
+    return terminal_unichar(terminal, atari_codepoint(byte), modifiers);
 }
 
 bool terminal_kitty_keyboard(const Terminal *terminal)
@@ -789,22 +789,14 @@ static bool kitty_function_key(Terminal *terminal, VTermKey key, VTermModifier m
     else if (key >= VTERM_KEY_FUNCTION(1) && key <= VTERM_KEY_FUNCTION(4))
         kitty_key_code(terminal, 10 + key - VTERM_KEY_FUNCTION_0, '~', modifiers);
     else if (key == VTERM_KEY_ENTER || key == VTERM_KEY_TAB || key == VTERM_KEY_BACKSPACE) {
-        char bytes[4];
-        size_t length = 0;
+        static const char legacy[] = {
+            [VTERM_KEY_ENTER] = '\r', [VTERM_KEY_TAB] = '\t', [VTERM_KEY_BACKSPACE] = '\x7f'
+        };
 
-        if (modifiers & VTERM_MOD_ALT)
-            bytes[length++] = '\x1b';
-        if (key == VTERM_KEY_TAB && (modifiers & VTERM_MOD_SHIFT)) {
-            memcpy(bytes + length, "\x1b[Z", 3);
-            length += 3;
-        } else {
-            static const char legacy[] = {
-                [VTERM_KEY_ENTER] = '\r', [VTERM_KEY_TAB] = '\t', [VTERM_KEY_BACKSPACE] = '\x7f'
-            };
-            bytes[length++] = key == VTERM_KEY_BACKSPACE && (modifiers & VTERM_MOD_CTRL) ?
-                              '\b' : legacy[key];
-        }
-        enqueue_output(bytes, length, terminal);
+        if (modifiers)
+            kitty_key_code(terminal, (unsigned char)legacy[key], 'u', modifiers);
+        else
+            enqueue_output(&legacy[key], 1, terminal);
     } else {
         return false;
     }
@@ -836,7 +828,7 @@ bool terminal_unichar(Terminal *terminal, uint32_t codepoint, VTermModifier modi
         return false;
     modifiers &= VTERM_ALL_MODS_MASK;
     if (terminal_kitty_keyboard(terminal) &&
-        (codepoint == 27 || (codepoint >= ' ' && codepoint < 0x7f &&
+        (codepoint == 27 || (codepoint >= ' ' && codepoint != 0x7f &&
                              (modifiers & (VTERM_MOD_ALT | VTERM_MOD_CTRL)))))
         kitty_key_code(terminal, codepoint, 'u', modifiers);
     else
