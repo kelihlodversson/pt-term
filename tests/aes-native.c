@@ -303,9 +303,12 @@ static bool check_native_pty(AesApp *app)
     /* Test the same Atari keypad scan with and without a text byte. */
     native_pty_aes_key(session->pty, 0x6d31, 0);
     native_pty_aes_key(session->pty, 0x6d00, 0);
-    VERIFY(expect_pty_output(app, slave, "1\x1b[57400u"));
+    native_pty_key(session->pty, '\x1b');
+    VERIFY(expect_pty_output(app, slave, "1\x1b[57400u\x1b[27u"));
     VERIFY(Fwrite(slave, sizeof(pop) - 1, pop) == sizeof(pop) - 1);
     VERIFY(expect_pty_output(app, slave, "\x1b[?0u"));
+    native_pty_key(session->pty, '\x1b');
+    VERIFY(expect_pty_output(app, slave, "\x1b"));
 
     VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, 3, 8}));
     for (int i = 0; i < 16 && !app->show_about; ++i)

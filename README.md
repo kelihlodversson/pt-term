@@ -37,6 +37,10 @@ reports modified keys delivered by AES. The query returns the supported
 active flag. Repeat/release events, alternate key codes and associated text
 are outside this subset.
 
+On x32, the pt/OS PS/2 driver and IKBD translation report Shift+F11/F12
+with the same AES key events as Shift+F4/F5. pt/Term interprets those
+events as Shift+F4/F5.
+
 ## Build and stage
 
 CI builds on Ubuntu 24.04 amd64 with the

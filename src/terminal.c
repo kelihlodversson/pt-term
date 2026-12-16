@@ -740,7 +740,8 @@ bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, s
 
 bool terminal_atari_key(Terminal *terminal, uint8_t byte, VTermModifier modifiers)
 {
-    if (!modifiers && effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST) {
+    if (!modifiers && effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST &&
+        !(byte == '\x1b' && terminal_kitty_keyboard(terminal))) {
         if (!terminal->vterm || terminal->output_overflow)
             return false;
         char key = (char)byte;

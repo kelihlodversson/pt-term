@@ -435,7 +435,8 @@ static void test_kitty_keyboard(void)
     CHECK(terminal_set_encoding(ansi, TERMINAL_ENCODING_ATARI_ST));
     CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_CTRL));
     CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
-    expect_keyboard_output(ansi, "\x1b[233;5u\x82");
+    CHECK(terminal_atari_key(ansi, 27, VTERM_MOD_NONE));
+    expect_keyboard_output(ansi, "\x1b[233;5u\x82\x1b[27u");
 
     /* Other sessions and the alternate screen start independently. */
     feed(other, "\x1b[?u");
