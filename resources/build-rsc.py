@@ -16,6 +16,8 @@ FL3DBAK, FL3DACT = 0x400, 0x600
 NORMAL, OUTLINED = 0, 0x10
 OK_FLAGS = 0x07 | FL3DACT  # SELECTABLE, DEFAULT, EXIT and 3D button
 BOX_SPEC = 0x00011170
+MENU_BAR_SPEC = 0x00001170  # Solid white fill with no frame.
+MENU_BAR_HEIGHT = 0x0201  # One character cell plus two pixels before the AES separator.
 
 # Object links are relative to the tree. Keep menu item indexes in sync
 # with src/aes_app.c.
@@ -27,7 +29,7 @@ dialog = [
 ]
 menu = [
     (-1, 1, 5, G_IBOX, 0, NORMAL, 0, 0, 0, 80, 25),
-    (5, 2, 2, G_BOX, 0, NORMAL, BOX_SPEC, 0, 0, 80, 1),
+    (5, 2, 2, G_BOX, 0, NORMAL, MENU_BAR_SPEC, 0, 0, 80, MENU_BAR_HEIGHT),
     (1, 3, 11, G_IBOX, 0, NORMAL, 0, 1, 0, 32, 1),
     (4, -1, -1, G_TITLE, 0, NORMAL, " Desk ", 0, 0, 6, 1),
     (10, -1, -1, G_TITLE, 0, NORMAL, " File ", 6, 0, 6, 1),
