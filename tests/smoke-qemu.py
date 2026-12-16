@@ -2,32 +2,74 @@
 # SPDX-License-Identifier: GPL-3.0-only
 
 import argparse
+import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 
 
+EMUCON_READY = b"EmuCON ready for QEMU keyboard input"
+EMUCON_INPUT = b"EmuCON accepted QEMU keyboard input"
+EMUCON_PASS = b"EmuCON interactive probe passed"
 PROBE_LINE = b"pt/Term AES+MU_IO probe passed"
 BOOT_TIMEOUT = 60
 
 
-def check_console(command, log):
+def qmp_command(stream, command, **arguments):
+    stream.write(json.dumps({"execute": command, "arguments": arguments}).encode() + b"\n")
+    while response := stream.readline():
+        message = json.loads(response)
+        if "return" in message:
+            return message["return"]
+        if "error" in message:
+            raise RuntimeError(f"QMP {command} failed: {message['error']}")
+    raise RuntimeError(f"QMP closed during {command}")
+
+
+def emucon_keys(path, keys, screenshot=None):
+    with socket.socket(socket.AF_UNIX) as qmp:
+        qmp.settimeout(3)
+        qmp.connect(str(path))
+        with qmp.makefile("rwb", buffering=0) as stream:
+            if "QMP" not in json.loads(stream.readline()):
+                raise RuntimeError("Missing QMP greeting")
+            qmp_command(stream, "qmp_capabilities")
+            if screenshot:
+                qmp_command(stream, "screendump", filename=str(screenshot.resolve()))
+            for key in keys:
+                qmp_command(stream, "send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 30})
+                time.sleep(0.06)
+
+
+def check_console(command, log, qmp=None, screenshot=None):
     with log.open("wb") as output, log.open("rb") as console:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
                               stderr=subprocess.STDOUT) as guest:
             try:
                 deadline = time.monotonic() + BOOT_TIMEOUT
                 pending = b""
+                emucon_passed = False
                 while time.monotonic() < deadline:
                     status = guest.poll()
                     lines = (pending + console.read()).split(b"\n")
                     pending = lines.pop()
                     for line in lines:
                         message = line.rstrip(b"\r")
+                        if qmp and message == EMUCON_READY:
+                            time.sleep(0.5)
+                            emucon_keys(qmp, [*"help", "spc", *"mkdir", "ret",
+                                              *"mkdir", "spc", *"biosqx", "backspace", *"emu", "ret"])
+                        elif qmp and message == EMUCON_INPUT:
+                            emucon_keys(qmp, [*"exit", "ret"], screenshot)
+                        elif message == EMUCON_PASS:
+                            emucon_passed = True
                         if message == PROBE_LINE:
+                            if qmp and not emucon_passed:
+                                raise RuntimeError("The EmuCON interactive probe did not run")
                             return
                         if message.startswith(b"pt/Term AES+MU_IO probe failed"):
                             raise RuntimeError(message.decode(errors="replace"))
@@ -55,6 +97,8 @@ def main():
     parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--log", type=Path, default=Path("build/qemu/serial.log"))
+    parser.add_argument("--emucon", type=Path, help="stock EMUCON.TOS built from the pt/OS checkout")
+    parser.add_argument("--screenshot", type=Path, help="capture the EmuCON session before EXIT")
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
 
@@ -80,6 +124,11 @@ def main():
             gems = disk.parent / "GEMSYS"
             shutil.copytree(args.ptos / "obj/ldso/runtime/GEMSYS", gems)
             files = [auto, program, gems]
+            qmp = None
+            if args.emucon:
+                emucon = program / "EMUCON.TOS"
+                shutil.copyfile(args.emucon, emucon)
+                qmp = disk.parent / "qmp.sock"
             if args.target == "x32":
                 efi = disk.parent / "EFI"
                 (efi / "BOOT").mkdir(parents=True)
@@ -102,6 +151,12 @@ def main():
                     "-drive", f"if=none,id=hd0,format=raw,file={disk}",
                     "-device", "virtio-blk-device,drive=hd0", "-device", "virtio-gpu-device",
                 ]
+            if qmp:
+                guest += ["-qmp", f"unix:{qmp},server=on,wait=off"]
+                if args.target != "x32":
+                    guest += ["-device", "virtio-keyboard-device"]
+            if args.screenshot:
+                args.screenshot.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(
                 ["sh", args.ptos / "tools/mkhdisk.sh", disk, "33554432", *files],
                 check=True,
@@ -112,7 +167,7 @@ def main():
             check_console([
                 *guest, "-nic", "none",
                 "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-            ], args.log)
+            ], args.log, qmp, args.screenshot)
     except subprocess.CalledProcessError as error:
         print(error.stdout.decode(errors="replace"), file=sys.stderr, end="")
         parser.exit(1, f"Could not create the pTOS boot disk: {error}\n")

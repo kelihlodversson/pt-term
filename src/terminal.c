@@ -4,6 +4,7 @@
 
 #include <setjmp.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,9 @@ struct Terminal {
     size_t output_start;
     size_t output_length;
     bool output_overflow;
+    bool vt52;
+    enum { VT52_TEXT, VT52_ESCAPE, VT52_COLOR, VT52_ROW, VT52_COLUMN } vt52_state;
+    unsigned vt52_row;
     char title[TITLE_CAPACITY];
     char pending_title[TITLE_CAPACITY];
     size_t title_length;
@@ -288,6 +292,66 @@ bool terminal_resize(Terminal *terminal, int rows, int cols)
     return true;
 }
 
+void terminal_set_vt52(Terminal *terminal, bool enabled)
+{
+    terminal->vt52 = enabled;
+    terminal->vt52_state = VT52_TEXT;
+}
+
+static void feed_vt52(Terminal *terminal, const char *bytes, size_t length)
+{
+    static const char *const escape[] = {
+        ['A'] = "\x1b[A", ['B'] = "\x1b[B", ['C'] = "\x1b[C", ['D'] = "\x1b[D",
+        ['E'] = "\x1b[2J\x1b[H", ['H'] = "\x1b[H", ['I'] = "\x1bM",
+        ['J'] = "\x1b[J", ['K'] = "\x1b[K", ['L'] = "\x1b[L\r", ['M'] = "\x1b[M\r",
+        ['d'] = "\x1b[1J", ['e'] = "\x1b[?25h", ['f'] = "\x1b[?25l",
+        ['l'] = "\x1b[2K\r", ['o'] = "\x1b[1K", ['p'] = "\x1b[7m", ['q'] = "\x1b[27m",
+        ['v'] = "\x1b[?7h", ['w'] = "\x1b[?7l"
+    };
+
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char byte = bytes[i];
+
+        switch (terminal->vt52_state) {
+        case VT52_TEXT:
+            if (byte == '\x1b')
+                terminal->vt52_state = VT52_ESCAPE;
+            else
+                vterm_input_write(terminal->vterm, bytes + i, 1);
+            break;
+        case VT52_ESCAPE:
+            terminal->vt52_state = VT52_TEXT;
+            if (byte == 'Y') {
+                terminal->vt52_state = VT52_ROW;
+            } else if (byte == 'b' || byte == 'c') {
+                /* Atari palette indices have no portable interpretation. */
+                terminal->vt52_state = VT52_COLOR;
+            } else if (byte < sizeof(escape) / sizeof(*escape) && escape[byte]) {
+                vterm_input_write(terminal->vterm, escape[byte], strlen(escape[byte]));
+            } else {
+                const char prefix[] = {'\x1b', byte};
+                vterm_input_write(terminal->vterm, prefix, sizeof(prefix));
+            }
+            break;
+        case VT52_COLOR:
+            terminal->vt52_state = VT52_TEXT;
+            break;
+        case VT52_ROW:
+            terminal->vt52_row = byte < 32 ? 1 : byte - 31;
+            terminal->vt52_state = VT52_COLUMN;
+            break;
+        case VT52_COLUMN: {
+            char position[16];
+            unsigned column = byte < 32 ? 1 : byte - 31;
+            int size = snprintf(position, sizeof(position), "\x1b[%u;%uH", terminal->vt52_row, column);
+            vterm_input_write(terminal->vterm, position, size);
+            terminal->vt52_state = VT52_TEXT;
+            break;
+        }
+        }
+    }
+}
+
 static bool feed_bytes(Terminal *terminal, const char *bytes, size_t length,
                        size_t *consumed, bool preserve_output)
 {
@@ -315,7 +379,11 @@ static bool feed_bytes(Terminal *terminal, const char *bytes, size_t length,
             if (chunk > budget)
                 chunk = budget;
         }
-        *consumed += vterm_input_write(terminal->vterm, bytes + *consumed, chunk);
+        if (terminal->vt52)
+            feed_vt52(terminal, bytes + *consumed, chunk);
+        else
+            chunk = vterm_input_write(terminal->vterm, bytes + *consumed, chunk);
+        *consumed += chunk;
     }
     vterm_screen_flush_damage(terminal->screen);
     return !terminal->output_overflow;

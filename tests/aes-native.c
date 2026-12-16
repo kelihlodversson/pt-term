@@ -306,6 +306,24 @@ static bool expect_marker(AesApp *app, uint32_t marker)
     VERIFY(false);
 }
 
+static bool probe_emucon_command(void)
+{
+    struct ptos_termios term;
+    char input[8];
+
+    VERIFY(Fcntl(0, (long)(uintptr_t)&term, PTOS_TCGETS) == 0 &&
+           (term.iflag & PTOS_PTY_ICRNL) &&
+           (term.lflag & (PTOS_PTY_ICANON | PTOS_PTY_ISIG)) == (PTOS_PTY_ICANON | PTOS_PTY_ISIG));
+    VERIFY(Psignal(MINT_SIGINT, catch_terminal_signal) >= 0);
+    VERIFY(Fwrite(1, 6, "READY]") == 6);
+    VERIFY(Fread(0, sizeof(input), input) == 2 && !memcmp(input, "q\n", 2));
+    VERIFY(Fwrite(1, 6, "ENTER}") == 6);
+    long read_result = Fread(0, sizeof(input), input);
+    VERIFY(read_result == EINTR && (terminal_signals & (1U << MINT_SIGINT)));
+    VERIFY(Fwrite(1, 9, "\nSIGINT!\n") == 9);
+    return true;
+}
+
 static bool check_terminal_signals(AesApp *app)
 {
     AesSession *session = app->sessions;
@@ -349,6 +367,25 @@ static bool expect_window(AesApp *app, const GRECT *expected)
     }
     fprintf(stderr, "pt/Term AES+MU_IO probe failed: expected window geometry\n");
     return false;
+}
+
+static bool check_physical_bios_console(void)
+{
+    static const char marker[] = "\r\npt/Term physical BIOS tab\tOK\r\n";
+    gemdos_fd_t saved = Fdup(-1);
+    gemdos_fd_t physical = Fopen("V:/dev/con", O_RDWR);
+
+    VERIFY(saved >= 0 && physical >= 0 && Fforce(-1, physical) == 0 && Fclose(physical) == 0);
+    for (size_t i = 0; i < sizeof(marker) - 1; ++i)
+        VERIFY(Bconout(2, marker[i]) == 1);
+    physical = Fopen("V:/dev/con", O_RDONLY);
+    VERIFY(physical >= 0 && Fforce(-1, physical) == 0 && Fclose(physical) == 0);
+    VERIFY(Bcostat(2) == 0 && Bconout(2, 'x') == EACCDN);
+    physical = Fopen("V:/dev/con", O_WRONLY);
+    VERIFY(physical >= 0 && Fforce(-1, physical) == 0 && Fclose(physical) == 0);
+    VERIFY(Bconstat(2) == 0 && Bconin(2) == EACCDN);
+    VERIFY(Fforce(-1, saved) == 0 && Fclose(saved) == 0);
+    return true;
 }
 
 static bool check_app(AesApp *app)
@@ -845,6 +882,223 @@ static bool check_va_start_payload(void)
     return true;
 }
 
+#ifdef PTOS_JOB_GETSID
+static bool emucon_cursor(AesLoop *loop, Terminal *terminal, int row, uint32_t previous)
+{
+    struct EVNT_MULTI_OPTS pause = {.milliseconds = 25};
+
+    for (int attempt = 0; attempt < 120; ++attempt) {
+        VTermScreenCell cell;
+        VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
+        VTermPos position = terminal_cursor(terminal);
+        if ((row < 0 || position.row == row) && position.col > 0) {
+            --position.col;
+            if (terminal_cell(terminal, position, &cell) && cell.chars[0] == previous)
+                return true;
+        }
+    }
+    VERIFY(false);
+}
+
+static bool emucon_has_glyph(Terminal *terminal, int rows, int cols, uint32_t glyph)
+{
+    for (int row = 0; row < rows; ++row)
+        for (int col = 0; col < cols; ++col) {
+            VTermScreenCell cell;
+            if (terminal_cell(terminal, (VTermPos){row, col}, &cell) && cell.chars[0] == glyph)
+                return true;
+        }
+    return false;
+}
+
+static void emucon_type(NativePty *pty, const char *text)
+{
+    while (*text)
+        native_pty_key(pty, *text++);
+}
+
+static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
+{
+    enum { ROWS = 12, INITIAL_COLS = 24, NARROW_COLS = 16 };
+    const char *args[] = {program, NULL};
+    const char *env[] = {"TERM=vt52", NULL};
+    const char directory[] = "C:\\PTTERM";
+    const char line[] = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzp";
+    const char glyph_file[] = "C:\\PTTERM\\GLYPH.TXT";
+    struct EVNT_MULTI_OPTS pause = {.milliseconds = 25};
+
+    AesLoop *loop = aes_loop_create(aes);
+    Terminal *terminal = terminal_create(ROWS, INITIAL_COLS, NULL, NULL);
+    VERIFY(loop && terminal);
+    NativePty *pty = native_pty_open(loop, terminal, ROWS, INITIAL_COLS);
+    VERIFY(pty && native_pty_set_emucon(pty));
+
+    gemdos_fd_t slave = Fopen(native_pty_slave_path(pty), O_RDWR);
+    VERIFY(slave >= 0);
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)program, .argv = (uintptr_t)args, .envp = (uintptr_t)env,
+        .directory = (uintptr_t)directory, .flags = PEXECVE_STDIO | PEXECVE_CTTY,
+        .process_fd = -1, .stdio_fd = slave,
+    };
+    long pid = PexecveStart(&launch);
+    VERIFY(Fclose(slave) == 0 && pid > 0);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+
+    VTermPos prompt = terminal_cursor(terminal);
+    native_pty_key(pty, 'x');
+    native_pty_key(pty, 0x7f);  /* The routed terminal reserves DEL for Delete. */
+    native_pty_key(pty, 'y');
+    VERIFY(emucon_cursor(loop, terminal, prompt.row, 'y') &&
+           terminal_cursor(terminal).col == prompt.col + 2);
+    native_pty_key(pty, 3);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+
+    int row = terminal_cursor(terminal).row;
+    emucon_type(pty, line);
+    native_pty_key(pty, 0xe9);  /* U+00E9, sent as UTF-8 by the PTY client. */
+    VERIFY(emucon_cursor(loop, terminal, row, 0xe9));
+    emucon_type(pty, "qx");
+    VERIFY(emucon_cursor(loop, terminal, row, 'x'));
+
+    VERIFY(terminal_resize(terminal, ROWS, NARROW_COLS));
+    VERIFY(native_pty_resize(pty, ROWS, NARROW_COLS));
+    native_pty_key(pty, '\b');
+    VERIFY(emucon_cursor(loop, terminal, row, 'q'));
+    VTermPos position = terminal_cursor(terminal);
+    VTermScreenCell cell;
+    VERIFY(position.col >= 2 &&
+           terminal_cell(terminal, (VTermPos){row, position.col - 2}, &cell) &&
+           cell.chars[0] == 0xe9);
+    puts("EmuCON UTF-8 keyboard input and redraw probe passed");
+    native_pty_key(pty, 3);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+
+    long fixture = Fcreate(glyph_file, 0);
+    VERIFY(fixture >= 0 && Fwrite(fixture, 3, "\x81\r\n") == 3 && Fclose(fixture) == 0);
+    emucon_type(pty, "type glyph.txt\r");
+    for (int attempt = 0; attempt < 120 && !emucon_has_glyph(terminal, ROWS, NARROW_COLS, 0xfc); ++attempt)
+        VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
+    VERIFY(emucon_has_glyph(terminal, ROWS, NARROW_COLS, 0xfc) && Fdelete(glyph_file) == 0);
+    puts("EmuCON Atari ST text probe passed");
+
+    emucon_type(pty, "probe emucon-cooked\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, ']'));
+    emucon_type(pty, "x\bq\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, '}'));
+    native_pty_key(pty, 3);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+    VERIFY(emucon_has_glyph(terminal, ROWS, NARROW_COLS, '!'));
+    puts("EmuCON external command terminal modes probe passed");
+
+    emucon_type(pty, "exit\r");
+    for (int attempt = 0; attempt < 120 && native_pty_active(pty); ++attempt)
+        VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
+    VERIFY(!native_pty_active(pty) && Pwaitpid(pid, 0, NULL) == (pid << 16));
+    native_pty_close(pty);
+    terminal_destroy(terminal);
+    aes_loop_destroy(loop);
+    puts("EmuCON resize and near-edge editing probe passed");
+    return true;
+}
+
+static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
+{
+    enum { ROWS = 12, COLS = 24 };
+    const char *args[] = {program, NULL};
+    const char *env[] = {"TERM=vt52", NULL};
+
+    AesLoop *loop = aes_loop_create(aes);
+    Terminal *terminal = terminal_create(ROWS, COLS, NULL, NULL);
+    VERIFY(loop && terminal);
+    NativePty *pty = native_pty_open(loop, terminal, ROWS, COLS);
+    VERIFY(pty);
+    terminal_set_vt52(terminal, true);
+    gemdos_fd_t slave = Fopen(native_pty_slave_path(pty), O_RDWR);
+    gemdos_fd_t physical = Fdup(-1);
+    VERIFY(slave >= 0 && physical >= 0 && Fforce(-1, slave) == 0);
+
+    /* Inherit the BIOS binding without a controlling session or SIGHUP. */
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)program, .argv = (uintptr_t)args, .envp = (uintptr_t)env,
+        .directory = (uintptr_t)"C:\\PTTERM", .process_fd = -1,
+    };
+    long pid = PexecveStart(&launch);
+    VERIFY(Fforce(-1, physical) == 0 && Fclose(physical) == 0 && Fclose(slave) == 0 && pid > 0);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+    VTermPos prompt = terminal_cursor(terminal);
+
+    VERIFY(Pkill(pid, MINT_SIGINT) == 0 && Fpoll_time64(NULL, 0, 50) == 0);
+    native_pty_key(pty, 'x');
+    VERIFY(emucon_cursor(loop, terminal, prompt.row, 'x') &&
+           terminal_cursor(terminal).col == prompt.col + 1);
+    /* A generic PTY uses DEL as its configured erase byte. */
+    native_pty_key(pty, 0x7f);
+    VERIFY(emucon_cursor(loop, terminal, prompt.row, '>') &&
+           terminal_cursor(terminal).col == prompt.col);
+    puts("EmuCON PTY erase character probe passed");
+
+    native_pty_close(pty);
+    long status = 0;
+    for (int i = 0; i < 80 && !status; ++i) {
+        status = Pwaitpid(pid, PTOS_WAIT_NOHANG, NULL);
+        if (!status)
+            VERIFY(Fpoll_time64(NULL, 0, 25) == 0);
+    }
+    if (!status) {
+        Pkill(pid, MINT_SIGKILL);
+        Pwaitpid(pid, 0, NULL);
+    }
+    VERIFY(status == (pid << 16));
+    terminal_destroy(terminal);
+    aes_loop_destroy(loop);
+    puts("EmuCON interrupted read and BIOS hangup probe passed");
+    return true;
+}
+
+#endif
+
+static bool check_emucon(AESGLOBAL *aes)
+{
+    char program[] = "C:\\PTTERM\\EMUCON.TOS";
+    char destination[] = "C:\\PTTERM\\BIOSQEMU";
+    char *args[] = {program, NULL};
+    char *env[] = {"TERM=vt52", NULL};
+    SHELW launch = {.newcmd = program, .defdir = "C:\\PTTERM"};
+
+    long binary = Fopen(program, 0);
+    if (binary == EFILNF)
+        return true;
+    VERIFY(binary >= 0 && Fclose(binary) == 0);
+#ifdef PTOS_JOB_GETSID
+    VERIFY(check_emucon_resize(aes, program));
+    VERIFY(check_emucon_hangup(aes, program));
+#endif
+    VERIFY(mt_shel_find(program, aes));
+    short pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL,
+                                &launch, args, env, aes);
+    VERIFY(pid > 0);
+    short peer = mt_appl_find("PTTERM", aes);
+    short window, owner;
+    VERIFY(peer > 0 && mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, aes) &&
+           window > 0 && owner == peer);
+
+    puts("EmuCON ready for QEMU keyboard input");
+    fflush(stdout);
+    long directory = -1;
+    for (int attempt = 0; attempt < 300 && directory < 0; ++attempt) {
+        directory = Dopendir(destination, 1);
+        if (directory < 0)
+            mt_evnt_timer(50, aes);
+    }
+    VERIFY(directory >= 0 && Dclosedir(directory) == 0);
+    puts("EmuCON accepted QEMU keyboard input");
+    fflush(stdout);
+    VERIFY(Pwaitpid(pid, 0, NULL) == ((long)pid << 16));
+    VERIFY(Ddelete(destination) == 0);
+    puts("EmuCON interactive probe passed");
+    return true;
+}
+
 static bool check_tosrun(void)
 {
     AESGLOBAL aes = {0};
@@ -900,6 +1154,7 @@ static bool check_tosrun(void)
     VERIFY(job_status == (((long)job_pid << 16) | LAUNCH_PROBE_EXIT));
     puts("TOSRUN job-control probe passed");
 #endif
+    VERIFY(check_emucon(&aes));
     short window, owner;
     VERIFY(mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &aes) && window > 0 && owner == peer);
     VERIFY(send_words(&aes, peer, (short[8]){WM_CLOSED, aes.ap_id, 0, window}));
@@ -913,6 +1168,8 @@ int main(int argc, char **argv)
 #ifdef PTOS_JOB_GETSID
     if (argc == 2 && !strcmp(argv[1], "signals"))
         return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "emucon-cooked"))
+        return probe_emucon_command() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "must-not-run"))
         return EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "deferred-group"))
@@ -920,7 +1177,7 @@ int main(int argc, char **argv)
 #endif
     if (argc > 1)
         return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
-    if (!check_wait() || !check_va_start_payload())
+    if (!check_wait() || !check_va_start_payload() || !check_physical_bios_console())
         return EXIT_FAILURE;
 
     AesApp app;

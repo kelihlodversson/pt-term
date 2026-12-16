@@ -281,6 +281,31 @@ static void test_output(void)
     terminal_destroy(terminal);
 }
 
+static void test_vt52(void)
+{
+    Terminal *terminal = terminal_create(4, 20, NULL, NULL);
+
+    CHECK(terminal);
+    terminal_set_vt52(terminal, true);
+    feed(terminal, "stale\x1b");
+    feed(terminal, "EEmuCON");
+    CHECK(cell(terminal, 0, 0).chars[0] == 'E');
+    feed(terminal, "\x1bY!");
+    feed(terminal, "$text\x1b");
+    feed(terminal, "D\x1bK");
+    CHECK(cell(terminal, 1, 4).chars[0] == 't' && cell(terminal, 1, 7).chars[0] == 0);
+    feed(terminal, "\x1b[2;1H?");
+    CHECK(cell(terminal, 1, 0).chars[0] == '?');
+
+    /* Atari insert/delete line both move the cursor to column zero. */
+    feed(terminal, "\x1bY!&\x1bLx");
+    CHECK(cell(terminal, 1, 0).chars[0] == 'x');
+    CHECK(cell(terminal, 2, 0).chars[0] == '?');
+    feed(terminal, "\x1bY!&\x1bMy");
+    CHECK(cell(terminal, 1, 0).chars[0] == 'y');
+    terminal_destroy(terminal);
+}
+
 int main(void)
 {
     CHECK(!terminal_create(1, 1, NULL, NULL));
@@ -288,6 +313,7 @@ int main(void)
     test_text_and_color();
     test_callbacks_and_screens();
     test_output();
+    test_vt52();
     puts("terminal model tests passed");
     return EXIT_SUCCESS;
 }
