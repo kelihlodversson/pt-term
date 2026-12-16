@@ -306,6 +306,24 @@ static bool expect_marker(AesApp *app, uint32_t marker)
     VERIFY(false);
 }
 
+static bool probe_emucon_command(void)
+{
+    struct ptos_termios term;
+    char input[8];
+
+    VERIFY(Fcntl(0, (long)(uintptr_t)&term, PTOS_TCGETS) == 0 &&
+           (term.iflag & PTOS_PTY_ICRNL) &&
+           (term.lflag & (PTOS_PTY_ICANON | PTOS_PTY_ISIG)) == (PTOS_PTY_ICANON | PTOS_PTY_ISIG));
+    VERIFY(Psignal(MINT_SIGINT, catch_terminal_signal) >= 0);
+    VERIFY(Fwrite(1, 6, "READY]") == 6);
+    VERIFY(Fread(0, sizeof(input), input) == 2 && !memcmp(input, "q\n", 2));
+    VERIFY(Fwrite(1, 6, "ENTER}") == 6);
+    long read_result = Fread(0, sizeof(input), input);
+    VERIFY(read_result == EINTR && (terminal_signals & (1U << MINT_SIGINT)));
+    VERIFY(Fwrite(1, 9, "\nSIGINT!\n") == 9);
+    return true;
+}
+
 static bool check_terminal_signals(AesApp *app)
 {
     AesSession *session = app->sessions;
@@ -863,6 +881,23 @@ static bool emucon_cursor(AesLoop *loop, Terminal *terminal, int row, uint32_t p
     VERIFY(false);
 }
 
+static bool emucon_has_glyph(Terminal *terminal, int rows, int cols, uint32_t glyph)
+{
+    for (int row = 0; row < rows; ++row)
+        for (int col = 0; col < cols; ++col) {
+            VTermScreenCell cell;
+            if (terminal_cell(terminal, (VTermPos){row, col}, &cell) && cell.chars[0] == glyph)
+                return true;
+        }
+    return false;
+}
+
+static void emucon_type(NativePty *pty, const char *text)
+{
+    while (*text)
+        native_pty_key(pty, *text++);
+}
+
 static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
 {
     enum { ROWS = 12, INITIAL_COLS = 24, NARROW_COLS = 16 };
@@ -870,6 +905,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     const char *env[] = {"TERM=vt52", NULL};
     const char directory[] = "C:\\PTTERM";
     const char line[] = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzpqx";
+    const char glyph_file[] = "C:\\PTTERM\\GLYPH.TXT";
     struct EVNT_MULTI_OPTS pause = {.milliseconds = 25};
 
     AesLoop *loop = aes_loop_create(aes);
@@ -889,8 +925,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     VERIFY(Fclose(slave) == 0 && pid > 0);
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
     int row = terminal_cursor(terminal).row;
-    for (size_t key = 0; key < sizeof(line) - 1; ++key)
-        native_pty_key(pty, line[key]);
+    emucon_type(pty, line);
     VERIFY(emucon_cursor(loop, terminal, row, 'x'));
 
     VERIFY(terminal_resize(terminal, ROWS, NARROW_COLS));
@@ -900,8 +935,24 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     native_pty_key(pty, 3);
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
 
-    for (const char *key = "exit\r"; *key; ++key)
-        native_pty_key(pty, *key);
+    long fixture = Fcreate(glyph_file, 0);
+    VERIFY(fixture >= 0 && Fwrite(fixture, 3, "\x81\r\n") == 3 && Fclose(fixture) == 0);
+    emucon_type(pty, "type glyph.txt\r");
+    for (int attempt = 0; attempt < 120 && !emucon_has_glyph(terminal, ROWS, NARROW_COLS, 0xfc); ++attempt)
+        VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
+    VERIFY(emucon_has_glyph(terminal, ROWS, NARROW_COLS, 0xfc) && Fdelete(glyph_file) == 0);
+    puts("EmuCON Atari ST text probe passed");
+
+    emucon_type(pty, "probe emucon-cooked\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, ']'));
+    emucon_type(pty, "q\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, '}'));
+    native_pty_key(pty, 3);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+    VERIFY(emucon_has_glyph(terminal, ROWS, NARROW_COLS, '!'));
+    puts("EmuCON external command terminal modes probe passed");
+
+    emucon_type(pty, "exit\r");
     for (int attempt = 0; attempt < 120 && native_pty_active(pty); ++attempt)
         VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
     VERIFY(!native_pty_active(pty) && Pwaitpid(pid, 0, NULL) == (pid << 16));
@@ -1023,6 +1074,8 @@ int main(int argc, char **argv)
 #ifdef PTOS_JOB_GETSID
     if (argc == 2 && !strcmp(argv[1], "signals"))
         return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "emucon-cooked"))
+        return probe_emucon_command() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "must-not-run"))
         return EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "deferred-group"))

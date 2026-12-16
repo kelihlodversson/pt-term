@@ -146,9 +146,9 @@ its own controlling PTY. The foreground group receives Ctrl-C, Ctrl-Z
 and resize signals through that PTY. Closing the window hangs up its session.
 
 With [pt/OS #1189](https://github.com/kelihlodversson/ptOS/issues/1189),
-TOSRUN also binds BIOS device 2 to the session. Opening the stock
-`EMUCON.TOS` uses raw PTY input for EmuCON's line editor and translates
-its VT52 display controls into the terminal model.
+TOSRUN also binds BIOS device 2 to the session. The native `EMUCON.TOS` uses
+raw input for its editor and restores the PTY settings before running external programs. EmuCON encodes its Atari ST
+text as UTF-8 for the PTY, and pt/Term translates its VT52 display commands.
 
 ## QEMU smoke test
 
