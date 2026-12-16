@@ -845,6 +845,74 @@ static bool check_va_start_payload(void)
     return true;
 }
 
+#ifdef PTOS_JOB_GETSID
+static bool emucon_cursor(AesLoop *loop, Terminal *terminal, int row, uint32_t previous)
+{
+    struct EVNT_MULTI_OPTS pause = {.milliseconds = 25};
+
+    for (int attempt = 0; attempt < 120; ++attempt) {
+        VTermScreenCell cell;
+        VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
+        VTermPos position = terminal_cursor(terminal);
+        if ((row < 0 || position.row == row) && position.col > 0) {
+            --position.col;
+            if (terminal_cell(terminal, position, &cell) && cell.chars[0] == previous)
+                return true;
+        }
+    }
+    VERIFY(false);
+}
+
+static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
+{
+    enum { ROWS = 12, INITIAL_COLS = 24, NARROW_COLS = 16 };
+    const char *args[] = {program, NULL};
+    const char *env[] = {"TERM=vt52", NULL};
+    const char directory[] = "C:\\PTTERM";
+    const char line[] = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzpqx";
+    struct EVNT_MULTI_OPTS pause = {.milliseconds = 25};
+
+    AesLoop *loop = aes_loop_create(aes);
+    Terminal *terminal = terminal_create(ROWS, INITIAL_COLS, NULL, NULL);
+    VERIFY(loop && terminal);
+    NativePty *pty = native_pty_open(loop, terminal, ROWS, INITIAL_COLS);
+    VERIFY(pty && native_pty_set_emucon(pty));
+
+    gemdos_fd_t slave = Fopen(native_pty_slave_path(pty), O_RDWR);
+    VERIFY(slave >= 0);
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)program, .argv = (uintptr_t)args, .envp = (uintptr_t)env,
+        .directory = (uintptr_t)directory, .flags = PEXECVE_STDIO | PEXECVE_CTTY,
+        .process_fd = -1, .stdio_fd = slave,
+    };
+    long pid = PexecveStart(&launch);
+    VERIFY(Fclose(slave) == 0 && pid > 0);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+    int row = terminal_cursor(terminal).row;
+    for (size_t key = 0; key < sizeof(line) - 1; ++key)
+        native_pty_key(pty, line[key]);
+    VERIFY(emucon_cursor(loop, terminal, row, 'x'));
+
+    VERIFY(terminal_resize(terminal, ROWS, NARROW_COLS));
+    VERIFY(native_pty_resize(pty, ROWS, NARROW_COLS));
+    native_pty_key(pty, '\b');
+    VERIFY(emucon_cursor(loop, terminal, row, 'q'));
+    native_pty_key(pty, 3);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+
+    for (const char *key = "exit\r"; *key; ++key)
+        native_pty_key(pty, *key);
+    for (int attempt = 0; attempt < 120 && native_pty_active(pty); ++attempt)
+        VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
+    VERIFY(!native_pty_active(pty) && Pwaitpid(pid, 0, NULL) == (pid << 16));
+    native_pty_close(pty);
+    terminal_destroy(terminal);
+    aes_loop_destroy(loop);
+    puts("EmuCON resize and near-edge editing probe passed");
+    return true;
+}
+#endif
+
 static bool check_emucon(AESGLOBAL *aes)
 {
     char program[] = "C:\\PTTERM\\EMUCON.TOS";
@@ -857,6 +925,9 @@ static bool check_emucon(AESGLOBAL *aes)
     if (binary == EFILNF)
         return true;
     VERIFY(binary >= 0 && Fclose(binary) == 0);
+#ifdef PTOS_JOB_GETSID
+    VERIFY(check_emucon_resize(aes, program));
+#endif
     VERIFY(mt_shel_find(program, aes));
     short pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL,
                                 &launch, args, env, aes);

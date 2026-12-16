@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: 722f427d8681ccca3a806d1cb72b1f04c28ffe3d # pt/OS #1197
+          ref: 4925106ecf6c9f85c0baf1c523cbb773a1aa9748 # pt/OS #1197
           path: build/ptos-sdk-source
           persist-credentials: false
       - name: Build and install the pt/OS GEM development files
@@ -78,6 +78,7 @@ jobs:
             --emucon build/ptos-sdk-source/cli/emucon.tos \
             build/ptos-sdk-source "dist/$TARGET" "build/$TARGET/TESTAES.PRG"
           grep -Fq 'TOSRUN job-control probe passed' build/qemu/serial.log
+          grep -Fq 'EmuCON resize and near-edge editing probe passed' build/qemu/serial.log
       - name: Upload the QEMU console log
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
