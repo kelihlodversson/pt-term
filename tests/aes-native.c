@@ -472,6 +472,31 @@ static bool check_queued_job_signals(void)
     return true;
 }
 
+static bool defer_foreground_successor(short leader)
+{
+    const char *args[] = {launch_probe_path, "deferred-group", NULL};
+    const char *env[] = {NULL};
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)launch_probe_path, .argv = (uintptr_t)args,
+        .envp = (uintptr_t)env, .process_fd = -1,
+    };
+    short self = Pgetpid();
+    int32_t group = self;
+
+    VERIFY(Psignal(MINT_SIGTTOU, MINT_SIG_IGN) >= 0);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == self);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCSPGRP) == 0);
+    VERIFY(PexecveDefer(&launch) == 0);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, leader) == leader);
+    VERIFY(Pkill(-self, 0) == EFILNF);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == 0);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETSID, 0, 0) == EPERM);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == self);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == self);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, leader) == leader);
+    return true;
+}
+
 static bool check_job_control(short leader)
 {
     int32_t group;
@@ -523,6 +548,15 @@ static bool check_job_control(short leader)
     VERIFY(Psetpgrp(next, child) == child);
     VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == 0);
     VERIFY(Pwaitpid(-child, 0, NULL) == ((next << 16) | LAUNCH_PROBE_EXIT));
+
+    long owner = Pfork();
+    VERIFY(owner >= 0);
+    if (!owner)
+        _exit(defer_foreground_successor(leader) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE);
+    VERIFY(Pwaitpid(owner, 0, NULL) == ((owner << 16) | LAUNCH_PROBE_EXIT));
+    VERIFY(Pkill(-owner, 0) == 0);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == owner);
+    VERIFY(Pkill(-owner, MINT_SIGKILL) == 0);
     return true;
 }
 #endif
@@ -839,6 +873,8 @@ int main(int argc, char **argv)
         return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "must-not-run"))
         return EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "deferred-group"))
+        return Fpoll_time64(NULL, 0, 2000) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 #endif
     if (argc > 1)
         return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
