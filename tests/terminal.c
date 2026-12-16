@@ -296,6 +296,13 @@ static void test_vt52(void)
     CHECK(cell(terminal, 1, 4).chars[0] == 't' && cell(terminal, 1, 7).chars[0] == 0);
     feed(terminal, "\x1b[2;1H?");
     CHECK(cell(terminal, 1, 0).chars[0] == '?');
+
+    /* Atari insert/delete line both move the cursor to column zero. */
+    feed(terminal, "\x1bY!&\x1bLx");
+    CHECK(cell(terminal, 1, 0).chars[0] == 'x');
+    CHECK(cell(terminal, 2, 0).chars[0] == '?');
+    feed(terminal, "\x1bY!&\x1bMy");
+    CHECK(cell(terminal, 1, 0).chars[0] == 'y');
     terminal_destroy(terminal);
 }
 

@@ -971,6 +971,54 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     puts("EmuCON resize and near-edge editing probe passed");
     return true;
 }
+static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
+{
+    enum { ROWS = 12, COLS = 24 };
+    const char *args[] = {program, NULL};
+    const char *env[] = {"TERM=vt52", NULL};
+
+    AesLoop *loop = aes_loop_create(aes);
+    Terminal *terminal = terminal_create(ROWS, COLS, NULL, NULL);
+    VERIFY(loop && terminal);
+    NativePty *pty = native_pty_open(loop, terminal, ROWS, COLS);
+    VERIFY(pty && native_pty_set_emucon(pty));
+    gemdos_fd_t slave = Fopen(native_pty_slave_path(pty), O_RDWR);
+    gemdos_fd_t physical = Fdup(-1);
+    VERIFY(slave >= 0 && physical >= 0 && Fforce(-1, slave) == 0);
+
+    /* Inherit the BIOS binding without a controlling session or SIGHUP. */
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)program, .argv = (uintptr_t)args, .envp = (uintptr_t)env,
+        .directory = (uintptr_t)"C:\\PTTERM", .process_fd = -1,
+    };
+    long pid = PexecveStart(&launch);
+    VERIFY(Fforce(-1, physical) == 0 && Fclose(physical) == 0 && Fclose(slave) == 0 && pid > 0);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>'));
+    VTermPos prompt = terminal_cursor(terminal);
+
+    VERIFY(Pkill(pid, MINT_SIGINT) == 0 && Fpoll_time64(NULL, 0, 50) == 0);
+    native_pty_key(pty, 'x');
+    VERIFY(emucon_cursor(loop, terminal, prompt.row, 'x') &&
+           terminal_cursor(terminal).col == prompt.col + 1);
+
+    native_pty_close(pty);
+    long status = 0;
+    for (int i = 0; i < 80 && !status; ++i) {
+        status = Pwaitpid(pid, PTOS_WAIT_NOHANG, NULL);
+        if (!status)
+            VERIFY(Fpoll_time64(NULL, 0, 25) == 0);
+    }
+    if (!status) {
+        Pkill(pid, MINT_SIGKILL);
+        Pwaitpid(pid, 0, NULL);
+    }
+    VERIFY(status == (pid << 16));
+    terminal_destroy(terminal);
+    aes_loop_destroy(loop);
+    puts("EmuCON interrupted read and BIOS hangup probe passed");
+    return true;
+}
+
 #endif
 
 static bool check_emucon(AESGLOBAL *aes)
@@ -987,6 +1035,7 @@ static bool check_emucon(AESGLOBAL *aes)
     VERIFY(binary >= 0 && Fclose(binary) == 0);
 #ifdef PTOS_JOB_GETSID
     VERIFY(check_emucon_resize(aes, program));
+    VERIFY(check_emucon_hangup(aes, program));
 #endif
     VERIFY(mt_shel_find(program, aes));
     short pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL,

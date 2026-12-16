@@ -303,7 +303,7 @@ static void feed_vt52(Terminal *terminal, const char *bytes, size_t length)
     static const char *const escape[] = {
         ['A'] = "\x1b[A", ['B'] = "\x1b[B", ['C'] = "\x1b[C", ['D'] = "\x1b[D",
         ['E'] = "\x1b[2J\x1b[H", ['H'] = "\x1b[H", ['I'] = "\x1bM",
-        ['J'] = "\x1b[J", ['K'] = "\x1b[K", ['L'] = "\x1b[L", ['M'] = "\x1b[M",
+        ['J'] = "\x1b[J", ['K'] = "\x1b[K", ['L'] = "\x1b[L\r", ['M'] = "\x1b[M\r",
         ['d'] = "\x1b[1J", ['e'] = "\x1b[?25h", ['f'] = "\x1b[?25l",
         ['l'] = "\x1b[2K\r", ['o'] = "\x1b[1K", ['p'] = "\x1b[7m", ['q'] = "\x1b[27m",
         ['v'] = "\x1b[?7h", ['w'] = "\x1b[?7l"
