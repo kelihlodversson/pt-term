@@ -518,6 +518,9 @@ static bool check_job_control(short leader)
     char input;
     short foreign_group = Pjobcontrol(PTOS_JOB_GETPGID, Pgetppid(), 0);
     VERIFY(foreign_group > 0 && foreign_group != leader);
+    group = foreign_group;
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCSPGRP) == EPERM);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == leader);
     VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, 0) == EPERM);
     VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, Pgetppid(), 0) == ESRCH);
     VERIFY(Psetpgrp(0, 0) == leader);
@@ -536,6 +539,7 @@ static bool check_job_control(short leader)
     VERIFY(Pkill(paused, MINT_SIGUSR1) == 0);
     VERIFY(Pwaitpid(paused, 0, NULL) == ((paused << 16) | LAUNCH_PROBE_EXIT));
 
+    VERIFY(Fcntl(0, (long)(uintptr_t)&term, PTOS_TCGETS) == 0 && !(term.lflag & PTOS_PTY_TOSTOP));
     long child = Pfork();
     VERIFY(child >= 0);
     if (!child) {
@@ -543,6 +547,15 @@ static bool check_job_control(short leader)
         VERIFY(Pjobcontrol(PTOS_JOB_GETSID, 0, 0) == leader);
         VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, foreign_group) == EPERM);
         VERIFY(Psetpgrp(0, 0) == self && Psetpgrp(0, -1) == self);
+        terminal_signals = 0;
+        VERIFY(Psignal(MINT_SIGTTOU, catch_terminal_signal) >= 0);
+        VERIFY(Fcntl(0, PTOS_TCIOFLUSH, PTOS_TCFLSH) == EINTR);
+        VERIFY(terminal_signals & (1UL << MINT_SIGTTOU));
+        long mask = Psigblock(1UL << MINT_SIGTTOU);
+        VERIFY(mask >= 0 && Fcntl(0, PTOS_TCIOFLUSH, PTOS_TCFLSH) == 0);
+        VERIFY(Psigsetmask(mask) >= 0 && Psignal(MINT_SIGTTOU, MINT_SIG_IGN) >= 0);
+        VERIFY(Fcntl(0, PTOS_TCIOFLUSH, PTOS_TCFLSH) == 0);
+        VERIFY(Psignal(MINT_SIGTTOU, MINT_SIG_DFL) >= 0);
         VERIFY(Psignal(MINT_SIGALRM, catch_terminal_signal) >= 0 && Tmalarm(100) == 0);
         VERIFY(Fread(0, 1, &input) == EINTR);
         VERIFY(terminal_signals & (1U << MINT_SIGALRM));
