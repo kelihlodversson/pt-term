@@ -50,7 +50,7 @@ def send_keys(path, chords, screenshot=None):
                 time.sleep(0.12)
 
 
-def check_console(command, log, qmp, exercise_emucon, screenshot):
+def check_console(command, log, qmp, target, exercise_emucon, screenshot):
     with log.open("wb") as output, log.open("rb") as console:
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
                               stderr=subprocess.STDOUT) as guest:
@@ -66,8 +66,11 @@ def check_console(command, log, qmp, exercise_emucon, screenshot):
                     for line in lines:
                         message = line.rstrip(b"\r")
                         if message == KITTY_READY:
-                            send_keys(qmp, ["esc", ("ctrl", "i"), "tab", ("alt", "a"),
-                                            ("shift", "up"), "f3", "delete", "backspace", "a"])
+                            keys = ["esc", ("ctrl", "i"), "tab", ("alt", "a"), ("shift", "up"),
+                                    "f3", ("shift", "f4"), "delete", "backspace", "a"]
+                            if target == "x32":
+                                keys += ["f11", "f12"]
+                            send_keys(qmp, keys)
                         elif message == LEGACY_READY:
                             send_keys(qmp, [("ctrl", "i"), "esc"])
                         elif message == KITTY_PASS:
@@ -180,7 +183,7 @@ def main():
             check_console([
                 *guest, "-nic", "none",
                 "-display", "none", "-monitor", "none", "-serial", "stdio", "-no-reboot",
-            ], args.log, qmp, bool(args.emucon), args.screenshot)
+            ], args.log, qmp, args.target, bool(args.emucon), args.screenshot)
     except subprocess.CalledProcessError as error:
         print(error.stdout.decode(errors="replace"), file=sys.stderr, end="")
         parser.exit(1, f"Could not create the pTOS boot disk: {error}\n")

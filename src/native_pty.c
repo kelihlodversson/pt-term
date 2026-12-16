@@ -318,6 +318,11 @@ static VTermKey atari_function_key(unsigned scan, VTermModifier *modifiers)
         return arrow;
     if (scan >= 0x3b && scan <= 0x44)
         return VTERM_KEY_FUNCTION(scan - 0x3b + 1);
+#if defined(__x86_64__)
+    /* The PC's PS/2 F11 and F12 codes overlap Atari's shifted F4 and F5. */
+    if (!(*modifiers & VTERM_MOD_SHIFT) && (scan == 0x57 || scan == 0x58))
+        return VTERM_KEY_FUNCTION(scan - 0x57 + 11);
+#endif
     /* IKBD uses distinct scan codes for Shift+F1 through Shift+F10 and
      * for Ctrl+Left, Ctrl+Right and Ctrl+Home. */
     if (scan >= 0x54 && scan <= 0x5d) {
