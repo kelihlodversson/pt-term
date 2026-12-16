@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: ec5f00e5bb1cc122d97bfc9cf66205cd0bdcba69
+          ref: 17847f96e49cb2cf2731d0a48e3633dd0d82c0c5
           path: build/ptos-sdk-source
           persist-credentials: false
       - name: Build and install the pTOS GEM development files
@@ -66,7 +66,7 @@ jobs:
             dist/${{ matrix.target }}/LICENSE
             dist/${{ matrix.target }}/VTERM.LIC
           if-no-files-found: error
-      - name: Smoke-test AES, TOSRUN and PTY I/O in the pTOS guest
+      - name: Smoke-test AES, TOSRUN and PTY job control in the pTOS guest
         env:
           TARGET: ${{ matrix.target }}
           QEMU_PACKAGES: ${{ matrix.qemu }}
@@ -75,6 +75,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends "${qemu_packages[@]}" dosfstools mtools
           make --jobs=2 "build/$TARGET/TESTAES.PRG"
           python3 tests/smoke-qemu.py --target "$TARGET" build/ptos-sdk-source "dist/$TARGET" "build/$TARGET/TESTAES.PRG"
+          grep -Fq 'TOSRUN job-control probe passed' build/qemu/serial.log
       - name: Upload the QEMU console log
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
