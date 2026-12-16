@@ -174,13 +174,14 @@ bool native_pty_active(const NativePty *pty)
     return pty && pty->master >= 0;
 }
 
-bool native_pty_busy(const NativePty *pty)
+int32_t native_pty_slave_opened(const NativePty *pty)
 {
     struct ptos_pty_info info;
 
-    return native_pty_active(pty) &&
-           (Fcntl(pty->master, (long)(uintptr_t)&info, PTOS_TIOCGPTINFO) < 0 ||
-            (info.flags & PTOS_PTY_SLAVE_OPENED));
+    if (!native_pty_active(pty))
+        return 0;
+    long result = Fcntl(pty->master, (long)(uintptr_t)&info, PTOS_TIOCGPTINFO);
+    return result < 0 ? result : (info.flags & PTOS_PTY_SLAVE_OPENED) != 0;
 }
 
 int32_t native_pty_error(const NativePty *pty)

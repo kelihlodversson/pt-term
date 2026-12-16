@@ -13,7 +13,8 @@ NativePty *native_pty_open(AesLoop *loop, Terminal *terminal, uint16_t rows, uin
 void native_pty_close(NativePty *pty);
 const char *native_pty_slave_path(const NativePty *pty);
 bool native_pty_active(const NativePty *pty);
-bool native_pty_busy(const NativePty *pty);
+/* Returns 1 if the slave has ever been opened, 0 if unopened, or a GEMDOS error. */
+int32_t native_pty_slave_opened(const NativePty *pty);
 int32_t native_pty_error(const NativePty *pty);
 bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols);
 void native_pty_key(NativePty *pty, uint8_t character);

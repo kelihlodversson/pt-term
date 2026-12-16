@@ -194,16 +194,50 @@ static void toggle_full(AesApp *app, AesSession *session)
     set_window_bounds(app, session, &full);
 }
 
+static void clear_launch(AesSession *session)
+{
+    session->launch_peer = 0;
+    session->launch_token = 0;
+    session->close_if_cancelled = false;
+}
+
+static void release_offer(AesApp *app, AesSession *session)
+{
+    if (session->close_if_cancelled) {
+        close_session(app, session);
+        return;
+    }
+    native_pty_close(session->pty);
+    session->pty = NULL;
+    clear_launch(session);
+    set_title(app, session, "Waiting for a session");
+}
+
+static bool abandoned_offer(AesApp *app, AesSession *session)
+{
+    if (!session->launch_peer)
+        return false;
+    int32_t endpoint = mt_appl_peer_endpoint(session->launch_peer, &app->aes);
+    /* A launcher that opened the slave did so before retiring the exchange.
+     * Read the sticky flag after checking identity so its handoff wins. */
+    int32_t opened = native_pty_slave_opened(session->pty);
+    if (opened > 0) {
+        clear_launch(session);
+        return false;
+    }
+    /* Legacy launchers use ordinary AES IDs, which are never recycled. */
+    bool departed = endpoint == EFILNF ||
+                    (session->launch_token && endpoint >= 0 && (uint32_t)endpoint != session->launch_token);
+    return opened == 0 && departed;
+}
+
 static void cancel_launch(AesApp *app, short sender, uint32_t token)
 {
     for (AesSession *session = app->sessions; session; session = session->next) {
-        if (session->launch_peer != sender || session->launch_token != token || native_pty_busy(session->pty))
+        if (session->launch_peer != sender || session->launch_token != token ||
+            native_pty_slave_opened(session->pty) != 0)
             continue;
-        session->launch_peer = 0;
-        if (session->close_if_cancelled)
-            close_session(app, session);
-        else if (session->pty)
-            set_title(app, session, native_pty_slave_path(session->pty));
+        release_offer(app, session);
         return;
     }
 }
@@ -236,13 +270,18 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
     const char *program = ptterm_va_start_program(info->name, message, bytes);
     if (!program)
         return;
+    if (token) {
+        int32_t endpoint = mt_appl_peer_endpoint(info->sender, &app->aes);
+        if (endpoint < 0 || (uint32_t)endpoint != token)
+            return;
+    }
 
     AesSession *session = top_session(app);
     if (session)
         app->current = session;
     else
         session = app->current;
-    bool new_window = !session || session->launch_peer || native_pty_busy(session->pty);
+    bool new_window = !session || session->launch_peer || native_pty_slave_opened(session->pty) != 0;
     if (new_window)
         session = open_session(app);
     if (session && !session->pty)
@@ -252,15 +291,17 @@ static void handle_va_start(AesApp *app, const struct AES_MESSAGE_INFO *info,
         return;
     }
 
+    session->close_if_cancelled = new_window;
     if (reply_to_launch(app, info->sender, token, native_pty_slave_path(session->pty)) == 0) {
         session->launch_peer = info->sender;
         session->launch_token = token;
-        session->close_if_cancelled = new_window;
         set_title(app, session, program);
         if (mt_wind_set_int(session->window, WF_TOP, 0, &app->aes))
             app->current = session;
-    } else if (new_window) {
-        close_session(app, session);
+    } else if (native_pty_slave_opened(session->pty) == 0) {
+        release_offer(app, session);
+    } else {
+        clear_launch(session);
     }
 }
 
@@ -381,6 +422,16 @@ const char *aes_app_open(AesApp *app)
 
 int32_t aes_app_step(AesApp *app, int64_t milliseconds)
 {
+    /* An endpoint can disappear while the terminal is idle and the slave has
+     * never been opened. Only unresolved offers need a periodic wakeup. */
+    enum { OFFER_CHECK_INTERVAL = 100 };
+    if (milliseconds < 0 || milliseconds > OFFER_CHECK_INTERVAL) {
+        for (AesSession *session = app->sessions; session; session = session->next)
+            if (session->launch_peer) {
+                milliseconds = OFFER_CHECK_INTERVAL;
+                break;
+            }
+    }
     struct EVNT_MULTI_OPTS options = {.milliseconds = milliseconds, .clicks = 1,
                                      .button_mask = LEFT_BUTTON,
                                      .button_state = app->button_down ? 0 : LEFT_BUTTON};
@@ -402,8 +453,10 @@ int32_t aes_app_step(AesApp *app, int64_t milliseconds)
             set_title(app, session, native_pty_error(session->pty) ? "PTY I/O error" : "PTY disconnected");
             native_pty_close(session->pty);
             session->pty = NULL;
-            session->launch_peer = 0;
-            session->close_if_cancelled = false;
+            clear_launch(session);
+        } else if (abandoned_offer(app, session)) {
+            release_offer(app, session);
+            continue;
         }
         if (!app->show_about)
             vdi_terminal_draw(&session->view, session->terminal, session->window, &app->aes);

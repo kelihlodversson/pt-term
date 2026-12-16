@@ -143,7 +143,7 @@ its original arguments, environment and working directory.
 
 ## QEMU smoke test
 
-The Ubuntu ARM job runs `TESTAES.PRG` in a pTOS `virt-arm-desktop` guest.
+The Ubuntu jobs run `TESTAES.PRG` in ARM, m68k and x32 pTOS desktop guests.
 The test exercises simultaneous AES messages and pipe I/O, hangup, a
 reused descriptor numbered 40000, menu dispatch and window resize. With a
 real PTY pair it checks glyph and color pixels in the AES back buffer,
@@ -157,7 +157,9 @@ on a cold start, in an existing idle window, and while a session is still
 running. It checks separate PTY replies in both windows under the same AES
 application ID. It closes the newer window and verifies that the original
 session continues. The probe checks arguments, working directory,
-environment and the program's exit status.
+environment and the program's exit status. It also checks that closing
+the launcher's AES endpoint releases an unopened PTY and preserves a PTY
+whose slave is already open.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
 mtools installed, run:
@@ -167,6 +169,10 @@ make -C "$PTOS" -j2 virt-arm.elf
 make TARGET=arm stage build/arm/TESTAES.PRG
 python3 tests/smoke-qemu.py "$PTOS" dist/arm build/arm/TESTAES.PRG
 ```
+
+For m68k or x32, pass `--target m68k` or `--target x32` and supply the
+corresponding package and probe. Build `virt-m68k.elf` or `pc-x86_64.efi`
+from the matching desktop configuration. The x32 guest uses OVMF.
 
 The [project roadmap](https://github.com/kelihlodversson/pt-term/issues/1)
 tracks libvterm, PTYs, the AES event loop and the VDI renderer.

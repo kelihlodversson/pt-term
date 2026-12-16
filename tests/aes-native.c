@@ -217,10 +217,10 @@ static bool check_native_pty(AesApp *app)
 
     char path[32];
     strcpy(path, native_pty_slave_path(session->pty));
-    VERIFY(!native_pty_busy(session->pty));
+    VERIFY(native_pty_slave_opened(session->pty) == 0);
     gemdos_fd_t slave = Fopen(path, O_RDWR | O_NONBLOCK);
     VERIFY(slave >= 0);
-    VERIFY(native_pty_busy(session->pty));
+    VERIFY(native_pty_slave_opened(session->pty) == 1);
     VERIFY(Fcntl(slave, (long)(uintptr_t)&winsize, PTOS_TIOCGWINSZ) == 0 &&
            winsize.rows == session->view.rows && winsize.cols == session->view.cols);
     VERIFY(set_raw(slave));
@@ -362,19 +362,19 @@ static bool check_packaged_program(void)
 static const char launch_probe_path[] = "C:\\PTTERM\\PROBE.TTP";
 enum { LAUNCH_PROBE_EXIT = 37 };
 
-static bool check_cursor_reply(char column)
+static bool check_cursor_reply(int input, int output, int error, char column)
 {
     char position[] = "\x1b[1;1H";
     static const char query[] = "\x1b[6n";
     char reply[] = "\x1b[1;1R";
     char bytes[sizeof(reply) - 1];
-    POLLFD fd = {.fd = 0, .events = POLLIN};
+    POLLFD fd = {.fd = input, .events = POLLIN};
 
     position[4] = reply[4] = column;
-    VERIFY(write(2, position, sizeof(position) - 1) == sizeof(position) - 1);
-    VERIFY(write(1, query, sizeof(query) - 1) == sizeof(query) - 1);
+    VERIFY(write(error, position, sizeof(position) - 1) == sizeof(position) - 1);
+    VERIFY(write(output, query, sizeof(query) - 1) == sizeof(query) - 1);
     VERIFY(Fpoll_time64(&fd, 1, 2000) == 1 && (fd.revents & POLLIN));
-    VERIFY(read(0, bytes, sizeof(bytes)) == sizeof(bytes) && !memcmp(bytes, reply, sizeof(bytes)));
+    VERIFY(read(input, bytes, sizeof(bytes)) == sizeof(bytes) && !memcmp(bytes, reply, sizeof(bytes)));
     return true;
 }
 
@@ -391,18 +391,18 @@ static bool check_launch_stdio(int argc, char **argv)
     VERIFY(tag && !strcmp(tag, "env") && Dgetpath(directory, 3) == 0 && !strcmp(directory, "\\AUTO"));
     VERIFY(set_raw(0));
     if (!*argv[2])
-        return check_cursor_reply('1');
+        return check_cursor_reply(0, 1, 2, '1');
 
     /* Keep both sessions live until the test releases them individually. */
     VERIFY(!strcmp(argv[2], "3") || !strcmp(argv[2], "5"));
     char gate[] = "C:\\AUTO\\GATE0";
     gate[sizeof(gate) - 2] = *argv[2];
-    VERIFY(check_cursor_reply(*argv[2]));
+    VERIFY(check_cursor_reply(0, 1, 2, *argv[2]));
     for (int i = 0; i < 250; ++i) {
         gemdos_fd_t fd = Fopen(gate, O_RDONLY);
         if (fd >= 0) {
             VERIFY(Fclose(fd) == 0);
-            return check_cursor_reply(*argv[2]);
+            return check_cursor_reply(0, 1, 2, *argv[2]);
         }
         VERIFY(Fpoll_time64(NULL, 0, 20) == 0);
     }
@@ -442,6 +442,93 @@ static short wait_for_top_window(AESGLOBAL *aes, short peer, short other)
         mt_evnt_timer(20, aes);
     }
     return -1;
+}
+
+static bool request_pty(AESGLOBAL *launcher, short peer, bool tagged, char *path, size_t capacity)
+{
+    uint8_t launch[PTOS_TOSRUN_PREFIX_BYTES + sizeof(launch_probe_path)];
+    struct EVNT_MULTI_OPTS pause = {.milliseconds = 2000};
+    struct EVNT_MULTI_OUTPUT output;
+    size_t prefix = tagged ? PTOS_TOSRUN_PREFIX_BYTES : 0;
+    int32_t endpoint = 0;
+    if (tagged) {
+        endpoint = mt_appl_peer_endpoint(launcher->ap_id, launcher);
+        VERIFY(endpoint > 0);
+        ptos_tosrun_prefix(launch, (uint32_t)endpoint);
+    }
+    memcpy(launch + prefix, launch_probe_path, sizeof(launch_probe_path));
+    VERIFY(mt_appl_write(peer, PTOS_VA_START, launch, prefix + sizeof(launch_probe_path), launcher) == 0);
+
+    for (int i = 0; i < 16; ++i) {
+        uint8_t reply[PTOS_TOSRUN_PREFIX_BYTES + sizeof("V:/dev/pts/4294967295")];
+        VERIFY(mt_evnt_multi(MU_MESAG | MU_TIMER, &pause, &output, launcher) == MU_MESAG);
+        size_t bytes = output.message.size;
+        VERIFY(bytes <= sizeof(reply) && mt_appl_read(reply, sizeof(reply), launcher) == (int)bytes);
+        if (output.message.name != PTOS_AV_STARTED || output.message.sender != peer)
+            continue;
+        VERIFY(bytes > prefix && (!tagged || ptos_tosrun_token(reply) == (uint32_t)endpoint));
+        const char *slave = (const char *)reply + prefix;
+        bytes -= prefix;
+        VERIFY(bytes <= capacity && slave[bytes - 1] == 0 && !strncmp(slave, "V:/dev/pts/", 11));
+        memcpy(path, slave, bytes);
+        return true;
+    }
+    VERIFY(false);
+}
+
+/* Inspect the node without opening it, which would confirm the handoff. */
+static int slave_present(const char *path)
+{
+    const char *name = strrchr(path, '/') + 1;
+    char entry[16];
+    long directory = Dopendir("V:/dev/pts", 1), result;
+    if (directory < 0)
+        return -1;
+    while ((result = Dreaddir(sizeof(entry), directory, entry)) == 0 && strcmp(entry, name))
+        ;
+    if (Dclosedir(directory) != 0 || (result != ENMFIL && result != 0))
+        return -1;
+    return result == 0;
+}
+
+static bool wait_for_slave_removal(const char *path)
+{
+    for (int i = 0; i < 100; ++i) {
+        int present = slave_present(path);
+        VERIFY(present >= 0);
+        if (!present)
+            return true;
+        VERIFY(Fpoll_time64(NULL, 0, 20) == 0);
+    }
+    VERIFY(false);
+}
+
+static bool check_offer_teardown(AESGLOBAL *aes, short peer)
+{
+    AESGLOBAL launcher = {0};
+    char offered[sizeof("V:/dev/pts/4294967295")], held[sizeof(offered)];
+    short original = wait_for_top_window(aes, peer, 0);
+    VERIFY(original > 0 && mt_appl_init(&launcher) > 0);
+    VERIFY(request_pty(&launcher, peer, true, offered, sizeof(offered)) && slave_present(offered) == 1);
+    VERIFY(mt_appl_exit(&launcher) && wait_for_slave_removal(offered));
+    VERIFY(wait_for_top_window(aes, peer, 0) == original);
+
+    VERIFY(mt_appl_init(&launcher) > 0 && request_pty(&launcher, peer, false, offered, sizeof(offered)));
+    VERIFY(slave_present(offered) == 1 && mt_appl_exit(&launcher) && wait_for_slave_removal(offered));
+
+    VERIFY(mt_appl_init(&launcher) > 0 && request_pty(&launcher, peer, true, held, sizeof(held)));
+    gemdos_fd_t slave = Fopen(held, O_RDWR);
+    VERIFY(slave >= 0 && set_raw(slave) && mt_appl_exit(&launcher));
+
+    VERIFY(mt_appl_init(&launcher) > 0 && request_pty(&launcher, peer, true, offered, sizeof(offered)));
+    short additional = wait_for_top_window(aes, peer, original);
+    VERIFY(additional > 0 && slave_present(offered) == 1);
+    VERIFY(mt_appl_exit(&launcher) && wait_for_slave_removal(offered));
+    VERIFY(wait_for_top_window(aes, peer, additional) == original);
+    VERIFY(check_cursor_reply(slave, slave, slave, '4') && Fclose(slave) == 0);
+    VERIFY(wait_for_slave_removal(held));
+    puts("TOSRUN endpoint teardown probe passed");
+    return true;
 }
 
 static bool release_probe(const char *gate, short pid)
@@ -550,6 +637,7 @@ static bool check_tosrun(void)
         }
         VERIFY(drained);
     }
+    VERIFY(check_offer_teardown(&aes, peer));
     VERIFY(check_overlapping_launches(&aes, peer, &launch, env));
     short window, owner;
     VERIFY(mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &aes) && window > 0 && owner == peer);
