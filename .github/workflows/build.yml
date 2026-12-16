@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: 59232fb767d6adfa6be975531ef3e1d07dcadd30
+          ref: 6c0618c1e872d3d36c088856440286a10d2e481c
           path: build/ptos-sdk-source
           persist-credentials: false
       - name: Build and install the pt/OS GEM development files
