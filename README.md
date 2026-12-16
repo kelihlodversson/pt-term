@@ -141,6 +141,10 @@ pt/Term returns
 the PTY slave path in `AV_STARTED`, and AES starts the console program with
 its original arguments, environment and working directory.
 
+On pTOS builds with job control, each TOSRUN launch starts a session with
+its own controlling PTY. The foreground group receives Ctrl-C, Ctrl-Z
+and resize signals through that PTY. Closing the window hangs up its session.
+
 ## QEMU smoke test
 
 The Ubuntu jobs run `TESTAES.PRG` in ARM, m68k and x32 pTOS desktop guests.
@@ -160,6 +164,9 @@ session continues. The probe checks arguments, working directory,
 environment and the program's exit status. It also checks that closing
 the launcher's AES endpoint releases an unopened PTY and preserves a PTY
 whose slave is already open.
+With a job-control SDK, the probe also checks foreground-group selection,
+a stopped background read, SIGALRM delivery after resume, and signal
+delivery from the terminal.
 
 With the ARM SDK prefix built as above and QEMU for ARM, dosfstools and
 mtools installed, run:

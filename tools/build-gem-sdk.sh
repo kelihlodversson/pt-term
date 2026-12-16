@@ -50,6 +50,9 @@ install -d "$prefix/include" "$prefix/lib"
 for header in "${headers[@]}"; do
     install -m 644 "$ptos/include/$header" "$prefix/include/"
 done
+if [[ -f "$ptos/include/job_control.h" ]]; then
+    install -m 644 "$ptos/include/"{job_control,mintsignal,pexecve,process_completion,process_fd_abi,ptos_job,ptos_process}.h "$prefix/include/"
+fi
 {
     cat <<'HEADER'
 /* Native AES and the VDI client ABI from pTOS GEMlib's mt_gem.h. */

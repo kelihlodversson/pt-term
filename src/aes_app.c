@@ -373,12 +373,16 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
     if (!app->running)
         return;
     if (!app->show_about) {
-        if ((events & MU_KEYBD) && (output->key & 0xff) > 0 && (output->key & 0xff) < 0x80) {
-            AesSession *session = top_session(app);
-            if (session) {
-                app->current = session;
-                native_pty_key(session->pty, (uint8_t)output->key);
-            }
+        if (events & MU_KEYBD) {
+            uint8_t key = (uint8_t)output->key;
+            uint8_t upper = key & ~0x20;
+            if ((output->modifiers & K_CTRL) && upper >= 'A' && upper <= 'Z')
+                key &= 0x1f;
+            AesSession *session = key && key < 0x80 ? top_session(app) : NULL;
+            if (!session)
+                return;
+            app->current = session;
+            native_pty_key(session->pty, key);
         }
         return;
     }

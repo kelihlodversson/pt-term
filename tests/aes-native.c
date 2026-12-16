@@ -11,6 +11,12 @@
 #include <libvdi_driver.h>
 #include <pty_abi.h>
 
+#if __has_include(<job_control.h>)
+#include <job_control.h>
+#include <mintsignal.h>
+#include <ptos_process.h>
+#endif
+
 #include "aes_app.h"
 #include "av_start.h"
 
@@ -23,6 +29,7 @@
 
 enum { RECORD_NAME = 0x10403020, EMPTY_NAME = 0x10403021 };
 static uint8_t record[300];
+static const char launch_probe_path[] = "C:\\PTTERM\\PROBE.TTP";
 
 typedef struct {
     unsigned calls;
@@ -259,6 +266,75 @@ static bool check_native_pty(AesApp *app)
     return true;
 }
 
+#ifdef PTOS_JOB_GETSID
+static volatile unsigned terminal_signals;
+
+static void catch_terminal_signal(long signal)
+{
+    terminal_signals |= 1U << signal;
+}
+
+static bool wait_terminal_signals(unsigned signals)
+{
+    for (int i = 0; i < 100 && (terminal_signals & signals) != signals; ++i) {
+        long result = Fpoll_time64(NULL, 0, 20);
+        VERIFY(result == 0 || result == EINTR);
+    }
+    return (terminal_signals & signals) == signals;
+}
+
+static bool probe_terminal_signals(void)
+{
+    VERIFY(Psignal(MINT_SIGINT, catch_terminal_signal) >= 0);
+    VERIFY(Psignal(MINT_SIGTSTP, catch_terminal_signal) >= 0);
+    VERIFY(Psignal(MINT_SIGWINCH, catch_terminal_signal) >= 0);
+    VERIFY(Psignal(MINT_SIGHUP, catch_terminal_signal) >= 0);
+    VERIFY(Fwrite(1, 4, "\033[HR") == 4);
+    VERIFY(wait_terminal_signals((1U << MINT_SIGINT) | (1U << MINT_SIGTSTP) | (1U << MINT_SIGWINCH)));
+    VERIFY(Fwrite(1, 4, "\033[HS") == 4);
+    return wait_terminal_signals(1U << MINT_SIGHUP);
+}
+
+static bool expect_marker(AesApp *app, uint32_t marker)
+{
+    for (int i = 0; i < 100; ++i) {
+        VTermScreenCell cell;
+        VERIFY(aes_app_step(app, 20) >= 0);
+        if (terminal_cell(app->sessions->terminal, (VTermPos){0, 0}, &cell) && cell.chars[0] == marker)
+            return true;
+    }
+    VERIFY(false);
+}
+
+static bool check_terminal_signals(AesApp *app)
+{
+    AesSession *session = app->sessions;
+    const char *args[] = {launch_probe_path, "signals", NULL};
+    const char *env[] = {NULL};
+
+    session->pty = native_pty_open(app->loop, session->terminal, session->view.rows, session->view.cols);
+    VERIFY(session->pty);
+    gemdos_fd_t slave = Fopen(native_pty_slave_path(session->pty), O_RDWR);
+    VERIFY(slave >= 0);
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)launch_probe_path, .argv = (uintptr_t)args, .envp = (uintptr_t)env,
+        .flags = PEXECVE_STDIO | PEXECVE_CTTY, .process_fd = -1, .stdio_fd = slave,
+    };
+    long child = PexecveStart(&launch);
+    VERIFY(Fclose(slave) == 0 && child > 0);
+    VERIFY(expect_marker(app, 'R'));
+    native_pty_key(session->pty, 3);
+    native_pty_key(session->pty, 26);
+    VERIFY(native_pty_resize(session->pty, session->view.rows + 1, session->view.cols));
+    VERIFY(expect_marker(app, 'S'));
+    native_pty_close(session->pty);
+    session->pty = NULL;
+    VERIFY(Pwaitpid(child, 0, NULL) == (child << 16));
+    puts("PTY Ctrl-C, Ctrl-Z, resize and hangup probe passed");
+    return true;
+}
+#endif
+
 static bool expect_window(AesApp *app, const GRECT *expected)
 {
     AesSession *session = app->sessions;
@@ -294,6 +370,9 @@ static bool check_app(AesApp *app)
     VERIFY(send_words(&app->aes, app->id, toggle) && expect_window(app, &bounds));
 
     VERIFY(check_native_pty(app));
+#ifdef PTOS_JOB_GETSID
+    VERIFY(check_terminal_signals(app));
+#endif
     VERIFY(app->show_about);
 
     VERIFY(send_words(&app->aes, app->id, (short[8]){WM_CLOSED, app->id, 0, session->window}));
@@ -359,8 +438,60 @@ static bool check_packaged_program(void)
     return true;
 }
 
-static const char launch_probe_path[] = "C:\\PTTERM\\PROBE.TTP";
 enum { LAUNCH_PROBE_EXIT = 37 };
+
+#ifdef PTOS_JOB_GETSID
+static bool check_job_control(short leader)
+{
+    int32_t group;
+    struct ptos_termios term;
+    char input;
+    short foreign_group = Pjobcontrol(PTOS_JOB_GETPGID, Pgetppid(), 0);
+    VERIFY(foreign_group > 0 && foreign_group != leader);
+    long child = Pfork();
+    VERIFY(child >= 0);
+    if (!child) {
+        short self = Pgetpid();
+        VERIFY(Pjobcontrol(PTOS_JOB_GETSID, 0, 0) == leader);
+        VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, 0, foreign_group) == EACCDN);
+        VERIFY(Psetpgrp(0, 0) == self && Psetpgrp(0, -1) == self);
+        VERIFY(Psignal(MINT_SIGALRM, catch_terminal_signal) >= 0 && Tmalarm(100) == 0);
+        VERIFY(Fread(0, 1, &input) == EINTR);
+        VERIFY(terminal_signals & (1U << MINT_SIGALRM));
+        VERIFY(Fwrite(1, 1, "x") == EINTR);
+        _exit(LAUNCH_PROBE_EXIT);
+    }
+
+    VERIFY(Pjobcontrol(PTOS_JOB_SETSID, 0, 0) == EACCDN);
+    VERIFY(Pjobcontrol(PTOS_JOB_SETPGID, child, 0) == child);
+    VERIFY(Psetpgrp(child, -1) == child && Pjobcontrol(PTOS_JOB_GETPGID, child, 0) == child);
+    long stopped = (child << 16) | PTOS_WAIT_STOPPED(MINT_SIGTTIN);
+    VERIFY(Pwaitpid(-child, PTOS_WAIT_UNTRACED, NULL) == stopped);
+    VERIFY(Fpoll_time64(NULL, 0, 180) == 0);
+    VERIFY(Pwaitpid(-child, PTOS_WAIT_UNTRACED | PTOS_WAIT_NOHANG, NULL) == 0);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&term, PTOS_TCGETS) == 0);
+    term.lflag |= PTOS_PTY_TOSTOP;
+    VERIFY(Fcntl(0, (long)(uintptr_t)&term, PTOS_TCSETS) == 0);
+    VERIFY(Pkill(-child, MINT_SIGCONT) == 0);
+    VERIFY(Pwaitpid(-child, PTOS_WAIT_UNTRACED, NULL) ==
+           ((child << 16) | PTOS_WAIT_STOPPED(MINT_SIGTTOU)));
+    group = child;
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCSPGRP) == 0);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == child);
+    VERIFY(Pkill(-child, MINT_SIGCONT) == 0);
+    VERIFY(Pwaitpid(-child, 0, NULL) == ((child << 16) | LAUNCH_PROBE_EXIT));
+
+    /* A classic caller can reuse the number of the former foreground group. */
+    long next = Pfork();
+    VERIFY(next >= 0);
+    if (!next)
+        _exit(Fpoll_time64(NULL, 0, 500) == 0 ? LAUNCH_PROBE_EXIT : EXIT_FAILURE);
+    VERIFY(Psetpgrp(next, child) == child);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == 0);
+    VERIFY(Pwaitpid(-child, 0, NULL) == ((next << 16) | LAUNCH_PROBE_EXIT));
+    return true;
+}
+#endif
 
 static bool check_cursor_reply(int input, int output, int error, char column)
 {
@@ -389,6 +520,15 @@ static bool check_launch_stdio(int argc, char **argv)
     else
         VERIFY(!strcmp(argv[0], launch_probe_path) && !strcmp(argv[1], "two words"));
     VERIFY(tag && !strcmp(tag, "env") && Dgetpath(directory, 3) == 0 && !strcmp(directory, "\\AUTO"));
+#ifdef PTOS_JOB_GETSID
+    short self = Pgetpid();
+    int32_t group, session;
+    VERIFY(Pjobcontrol(PTOS_JOB_GETSID, 0, 0) == self && Pgetpgrp() == self);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&group, PTOS_TIOCGPGRP) == 0 && group == self);
+    VERIFY(Fcntl(0, (long)(uintptr_t)&session, PTOS_TIOCGSID) == 0 && session == self);
+    if (!strcmp(argv[2], "job"))
+        return check_job_control(self);
+#endif
     VERIFY(set_raw(0));
     if (!*argv[2])
         return check_cursor_reply(0, 1, 2, '1');
@@ -639,6 +779,16 @@ static bool check_tosrun(void)
     }
     VERIFY(check_offer_teardown(&aes, peer));
     VERIFY(check_overlapping_launches(&aes, peer, &launch, env));
+#ifdef PTOS_JOB_GETSID
+    char *job[] = {program, "two words", "job", NULL};
+    short job_pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL, &launch, job, env, &aes);
+    VERIFY(job_pid > 0);
+    long job_status = Pwaitpid(job_pid, 0, NULL);
+    if (job_status != (((long)job_pid << 16) | LAUNCH_PROBE_EXIT))
+        fprintf(stderr, "Job probe PID %d returned %#lx\n", job_pid, job_status);
+    VERIFY(job_status == (((long)job_pid << 16) | LAUNCH_PROBE_EXIT));
+    puts("TOSRUN job-control probe passed");
+#endif
     short window, owner;
     VERIFY(mt_wind_get(0, WF_TOP, &window, &owner, NULL, NULL, &aes) && window > 0 && owner == peer);
     VERIFY(send_words(&aes, peer, (short[8]){WM_CLOSED, aes.ap_id, 0, window}));
@@ -649,6 +799,10 @@ static bool check_tosrun(void)
 
 int main(int argc, char **argv)
 {
+#ifdef PTOS_JOB_GETSID
+    if (argc == 2 && !strcmp(argv[1], "signals"))
+        return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
+#endif
     if (argc > 1)
         return check_launch_stdio(argc, argv) ? LAUNCH_PROBE_EXIT : EXIT_FAILURE;
     if (!check_wait() || !check_va_start_payload())
