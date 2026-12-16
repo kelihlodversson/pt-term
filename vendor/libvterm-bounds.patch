@@ -196,6 +196,18 @@
        state->combine_chars[save_i] = 0;
        state->combine_width = width;
        state->combine_pos = state->pos;
+@@ -936,6 +921,11 @@
+     switch(leader[0]) {
++    case '<':
++    case '=':
++      if(command != 'u')
++        return 0;
++      /* Kitty keyboard commands are handled by the CSI fallback. */
+     case '?':
+     case '>':
+       leader_byte = leader[0];
+       break;
+     default:
 --- a/src/screen.c
 +++ b/src/screen.c
 @@ -175,7 +175,7 @@

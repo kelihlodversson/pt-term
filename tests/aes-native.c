@@ -509,12 +509,37 @@ static bool check_app(AesApp *app)
     return true;
 }
 
+static bool expect_packaged_reply(AESGLOBAL *aes, gemdos_fd_t slave, const char *expected)
+{
+    char bytes[64];
+    size_t length = strlen(expected), received = 0;
+    PTOS_POLLFD fd = {.fd = slave, .events = PTOS_POLLIN};
+    struct EVNT_MULTI_OPTS options = {.milliseconds = 4000, .fds = &fd, .fd_count = 1};
+    struct EVNT_MULTI_OUTPUT output;
+
+    VERIFY(length <= sizeof(bytes));
+    while (received < length) {
+        int32_t events = mt_evnt_multi(MU_IO | MU_TIMER, &options, &output, aes);
+        VERIFY(events >= 0 && (events & MU_IO) && (fd.revents & PTOS_POLLIN));
+        long count = Fread(slave, length - received, bytes + received);
+        VERIFY(count > 0);
+        received += (size_t)count;
+    }
+    if (memcmp(bytes, expected, length)) {
+        fputs("Unexpected packaged pt/Term reply:", stderr);
+        for (size_t i = 0; i < length; ++i)
+            fprintf(stderr, " %02x", (unsigned)(unsigned char)bytes[i]);
+        fputc('\n', stderr);
+        return false;
+    }
+    return true;
+}
+
 static bool check_packaged_pty(AESGLOBAL *aes)
 {
-    static const char query[] = "\x1b[6n";
-    static const char reply[] = "\x1b[1;1R";
-    char slave_name[16], path[32], bytes[sizeof(reply) - 1];
-    struct EVNT_MULTI_OUTPUT output;
+    static const char query[] = "\x1b[6n\x1b[?u\x1b[>1u\x1b[?u";
+    static const char pop[] = "\x1b[<u\x1b[?u";
+    char slave_name[16], path[32];
 
     /* Only the staged app is running with a PTY at this point in the guest. */
     long directory = Dopendir("V:/dev/pts", 1);
@@ -526,12 +551,20 @@ static bool check_packaged_pty(AESGLOBAL *aes)
 
     gemdos_fd_t slave = Fopen(path, O_RDWR | O_NONBLOCK);
     VERIFY(slave >= 0 && set_raw(slave));
-    PTOS_POLLFD fd = {.fd = slave, .events = PTOS_POLLIN};
-    struct EVNT_MULTI_OPTS options = {.milliseconds = 2000, .fds = &fd, .fd_count = 1};
     VERIFY(Fwrite(slave, sizeof(query) - 1, query) == sizeof(query) - 1);
-    int32_t events = mt_evnt_multi(MU_IO | MU_TIMER, &options, &output, aes);
-    VERIFY(events >= 0 && (events & MU_IO) && (fd.revents & PTOS_POLLIN));
-    VERIFY(Fread(slave, sizeof(bytes), bytes) == sizeof(bytes) && !memcmp(bytes, reply, sizeof(bytes)));
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[1;1R\x1b[?0u\x1b[?1u"));
+
+    puts("CSI u mode ready for QEMU keyboard input");
+    fflush(stdout);
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[27u\x1b[105;5u\t\x1b[97;3u"
+                                            "\x1b[1;2A\x1b[13~\x1b[3~\x7f" "a"));
+
+    VERIFY(Fwrite(slave, sizeof(pop) - 1, pop) == sizeof(pop) - 1);
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[?0u"));
+    puts("Legacy mode ready for QEMU keyboard input");
+    fflush(stdout);
+    VERIFY(expect_packaged_reply(aes, slave, "\t\x1b"));
+    puts("CSI u QEMU keyboard probe passed");
     VERIFY(Fclose(slave) == 0);
     return true;
 }
