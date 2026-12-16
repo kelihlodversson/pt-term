@@ -214,6 +214,61 @@ static bool check_drawn_cells(AesApp *app)
     return true;
 }
 
+static bool check_window_modes(AesApp *app)
+{
+    enum { TERMINAL = 10, ENCODING = 11, MODE_AUTO = 14, ANSI = 15, VT52 = 16,
+           CHARSET_AUTO = 17, ATARI_ST = 19 };
+    AesSession *first = app->sessions;
+    VTermScreenCell cell;
+
+    VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, TERMINAL, ANSI}));
+    VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, ENCODING, ATARI_ST}));
+    for (int i = 0; i < 16 && terminal_encoding(first->terminal) != TERMINAL_ENCODING_ATARI_ST; ++i)
+        VERIFY(aes_app_step(app, 0) >= 0);
+    VERIFY(terminal_mode(first->terminal) == TERMINAL_MODE_ANSI &&
+           terminal_encoding(first->terminal) == TERMINAL_ENCODING_ATARI_ST);
+    VERIFY((app->menu[ANSI].ob_state & OS_CHECKED) && (app->menu[ATARI_ST].ob_state & OS_CHECKED));
+
+    VERIFY(mt_appl_write(app->id, PTOS_VA_START, (const uint8_t *)launch_probe_path,
+                         sizeof(launch_probe_path), &app->aes) == 0);
+    for (int i = 0; i < 16 && app->sessions == first; ++i)
+        VERIFY(aes_app_step(app, 0) >= 0);
+    AesSession *second = app->sessions;
+    VERIFY(second != first && second->next == first);
+    VERIFY(terminal_mode(second->terminal) == TERMINAL_MODE_AUTO &&
+           terminal_encoding(second->terminal) == TERMINAL_ENCODING_AUTO);
+    VERIFY((app->menu[MODE_AUTO].ob_state & OS_CHECKED) &&
+           (app->menu[CHARSET_AUTO].ob_state & OS_CHECKED));
+    VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, TERMINAL, VT52}));
+    for (int i = 0; i < 16 && terminal_mode(second->terminal) != TERMINAL_MODE_ATARI_VT52; ++i)
+        VERIFY(aes_app_step(app, 0) >= 0);
+    VERIFY(terminal_mode(second->terminal) == TERMINAL_MODE_ATARI_VT52 &&
+           terminal_mode(first->terminal) == TERMINAL_MODE_ANSI);
+    VERIFY((app->menu[VT52].ob_state & OS_CHECKED) && !(app->menu[ANSI].ob_state & OS_CHECKED));
+
+    gemdos_fd_t slave = Fopen(native_pty_slave_path(second->pty), O_RDWR | O_NONBLOCK);
+    static const char atari[] = "\x1bY!!\x1b" "31\x81";
+    VERIFY(slave >= 0 && set_raw(slave) && Fwrite(slave, sizeof(atari) - 1, atari) == sizeof(atari) - 1);
+    for (int i = 0; i < 16; ++i) {
+        VERIFY(aes_app_step(app, 0) >= 0);
+        VERIFY(terminal_cell(second->terminal, (VTermPos){1, 1}, &cell));
+        if (cell.chars[0] == 0xfc)
+            break;
+    }
+    VERIFY(cell.chars[0] == 0xfc && VTERM_COLOR_IS_INDEXED(&cell.fg) && cell.fg.indexed.idx == 1);
+    native_pty_key(second->pty, 0x82);
+    VERIFY(expect_pty_output(app, slave, "\x82"));
+    short window = second->window;
+    VERIFY(Fclose(slave) == 0 &&
+           send_words(&app->aes, app->id, (short[8]){WM_CLOSED, app->id, 0, window}));
+    for (int i = 0; i < 16 && app->sessions != first; ++i)
+        VERIFY(aes_app_step(app, 0) >= 0);
+    VERIFY(app->sessions == first && (app->menu[ANSI].ob_state & OS_CHECKED) &&
+           (app->menu[ATARI_ST].ob_state & OS_CHECKED));
+    puts("Per-window terminal mode and encoding probe passed");
+    return true;
+}
+
 static bool check_native_pty(AesApp *app)
 {
     AesSession *session = app->sessions;
@@ -239,6 +294,7 @@ static bool check_native_pty(AesApp *app)
     VERIFY(expect_pty_output(app, slave, "\x1b[1;2R"));
 
     VERIFY(check_drawn_cells(app));
+    VERIFY(check_window_modes(app));
 
     VERIFY(send_words(&app->aes, app->id, (short[8]){MN_SELECTED, app->id, 0, 3, 8}));
     for (int i = 0; i < 16 && !app->show_about; ++i)
@@ -322,6 +378,40 @@ static bool probe_emucon_command(void)
     VERIFY(read_result == EINTR && (terminal_signals & (1U << MINT_SIGINT)));
     VERIFY(Fwrite(1, 9, "\nSIGINT!\n") == 9);
     return true;
+}
+
+static bool probe_emucon_arrows(void)
+{
+    static const char *const expected[] = {"\x1b[A", "\x1b" "C"};
+    static const char ready[] = "]}";
+    struct ptos_termios saved;
+
+    VERIFY(Fcntl(0, (long)(uintptr_t)&saved, PTOS_TCGETS) == 0);
+    VERIFY(set_raw(0));
+    for (size_t i = 0; i < sizeof(expected) / sizeof(*expected); ++i) {
+        char input[3];
+        size_t length = strlen(expected[i]), received = 0;
+
+        VERIFY(Fwrite(1, 1, ready + i) == 1);
+        while (received < length) {
+            long count = Fread(0, length - received, input + received);
+            VERIFY(count > 0);
+            received += (size_t)count;
+        }
+        VERIFY(!memcmp(input, expected[i], length));
+    }
+    VERIFY(Fcntl(0, (long)(uintptr_t)&saved, PTOS_TCSETS) == 0);
+    return Fwrite(1, 9, "ARROWS&\r\n") == 9;
+}
+
+static bool probe_emucon_quit(void)
+{
+    char input;
+
+    VERIFY(Fwrite(1, 5, "QUIT]") == 5);
+    (void)Fread(0, 1, &input);
+    (void)Fwrite(1, 1, "~");
+    return false;
 }
 
 static bool check_terminal_signals(AesApp *app)
@@ -945,6 +1035,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     VERIFY(emucon_cursor(loop, terminal, -1, '>'));
 
     VTermPos prompt = terminal_cursor(terminal);
+    native_pty_arrow(pty, VTERM_KEY_UP);
     native_pty_key(pty, 'x');
     native_pty_key(pty, 0x7f);  /* The routed terminal reserves DEL for Delete. */
     native_pty_key(pty, 'y');
@@ -955,7 +1046,7 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
 
     int row = terminal_cursor(terminal).row;
     emucon_type(pty, line);
-    native_pty_key(pty, 0xe9);  /* U+00E9, sent as UTF-8 by the PTY client. */
+    native_pty_key(pty, 0x82);  /* GEM Atari key for U+00E9, sent as UTF-8. */
     VERIFY(emucon_cursor(loop, terminal, row, 0xe9));
     emucon_type(pty, "qx");
     VERIFY(emucon_cursor(loop, terminal, row, 'x'));
@@ -990,6 +1081,25 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     VERIFY(emucon_has_glyph(terminal, ROWS, NARROW_COLS, '!'));
     puts("EmuCON external command terminal modes probe passed");
 
+    emucon_type(pty, "probe emucon-arrows\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, ']'));
+    terminal_set_mode(terminal, TERMINAL_MODE_ANSI);
+    native_pty_arrow(pty, VTERM_KEY_UP);
+    VERIFY(emucon_cursor(loop, terminal, -1, '}'));
+    terminal_set_mode(terminal, TERMINAL_MODE_ATARI_VT52);
+    native_pty_arrow(pty, VTERM_KEY_RIGHT);
+    VERIFY(emucon_cursor(loop, terminal, -1, '>') &&
+           emucon_has_glyph(terminal, ROWS, NARROW_COLS, '&'));
+    terminal_set_mode(terminal, TERMINAL_MODE_AUTO);
+    puts("EmuCON raw foreground arrow keys probe passed");
+
+    emucon_type(pty, "probe emucon-quit\r");
+    VERIFY(emucon_cursor(loop, terminal, -1, ']'));
+    native_pty_key(pty, 28);  /* Ctrl-\ is the default cooked VQUIT. */
+    VERIFY(emucon_cursor(loop, terminal, -1, '>') &&
+           !emucon_has_glyph(terminal, ROWS, NARROW_COLS, '~'));
+    puts("EmuCON SIGQUIT foreground command probe passed");
+
     emucon_type(pty, "exit\r");
     for (int attempt = 0; attempt < 120 && native_pty_active(pty); ++attempt)
         VERIFY(aes_loop_step(loop, MU_TIMER, &pause, NULL, NULL) >= 0);
@@ -998,6 +1108,50 @@ static bool check_emucon_resize(AESGLOBAL *aes, const char *program)
     terminal_destroy(terminal);
     aes_loop_destroy(loop);
     puts("EmuCON resize and near-edge editing probe passed");
+    return true;
+}
+
+static bool expect_emucon_exit(long pid)
+{
+    long status = 0;
+
+    for (int i = 0; i < 80 && !status; ++i) {
+        status = Pwaitpid(pid, PTOS_WAIT_NOHANG, NULL);
+        if (!status)
+            VERIFY(Fpoll_time64(NULL, 0, 25) == 0);
+    }
+    if (!status) {
+        Pkill(pid, MINT_SIGKILL);
+        Pwaitpid(pid, 0, NULL);
+    }
+    VERIFY(status == (pid << 16));
+    return true;
+}
+
+static bool check_emucon_redirected_eof(const char *program)
+{
+    const char fixture[] = "C:\\PTTERM\\EOF.TXT";
+    const char *args[] = {program, NULL};
+    const char *env[] = {NULL};
+    gemdos_fd_t ends[2], saved = Fdup(-1);
+    gemdos_fd_t file = Fcreate(fixture, 0);
+
+    VERIFY(saved >= 0 && file >= 0 && Fclose(file) == 0);
+    file = Fopen(fixture, O_RDONLY);
+    VERIFY(file >= 0 && Fpipe(ends) == 0 && Fclose(ends[1]) == 0);
+    const gemdos_fd_t sources[] = {file, ends[0]};
+    PEXECVE_LAUNCH launch = {
+        .path = (uintptr_t)program, .argv = (uintptr_t)args, .envp = (uintptr_t)env,
+        .directory = (uintptr_t)"C:\\PTTERM", .process_fd = -1,
+    };
+    for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
+        VERIFY(Fforce(-1, sources[i]) == 0);
+        long pid = PexecveStart(&launch);
+        VERIFY(Fforce(-1, saved) == 0 && Fclose(sources[i]) == 0 && pid > 0);
+        VERIFY(expect_emucon_exit(pid));
+    }
+    VERIFY(Fclose(saved) == 0 && Fdelete(fixture) == 0);
+    puts("EmuCON file and pipe EOF probe passed");
     return true;
 }
 
@@ -1012,7 +1166,7 @@ static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
     VERIFY(loop && terminal);
     NativePty *pty = native_pty_open(loop, terminal, ROWS, COLS);
     VERIFY(pty);
-    terminal_set_vt52(terminal, true);
+    terminal_set_mode(terminal, TERMINAL_MODE_ATARI_VT52);
     gemdos_fd_t slave = Fopen(native_pty_slave_path(pty), O_RDWR);
     gemdos_fd_t physical = Fdup(-1);
     VERIFY(slave >= 0 && physical >= 0 && Fforce(-1, slave) == 0);
@@ -1038,17 +1192,7 @@ static bool check_emucon_hangup(AESGLOBAL *aes, const char *program)
     puts("EmuCON PTY erase character probe passed");
 
     native_pty_close(pty);
-    long status = 0;
-    for (int i = 0; i < 80 && !status; ++i) {
-        status = Pwaitpid(pid, PTOS_WAIT_NOHANG, NULL);
-        if (!status)
-            VERIFY(Fpoll_time64(NULL, 0, 25) == 0);
-    }
-    if (!status) {
-        Pkill(pid, MINT_SIGKILL);
-        Pwaitpid(pid, 0, NULL);
-    }
-    VERIFY(status == (pid << 16));
+    VERIFY(expect_emucon_exit(pid));
     terminal_destroy(terminal);
     aes_loop_destroy(loop);
     puts("EmuCON interrupted read and BIOS hangup probe passed");
@@ -1072,6 +1216,7 @@ static bool check_emucon(AESGLOBAL *aes)
 #ifdef PTOS_JOB_GETSID
     VERIFY(check_emucon_resize(aes, program));
     VERIFY(check_emucon_hangup(aes, program));
+    VERIFY(check_emucon_redirected_eof(program));
 #endif
     VERIFY(mt_shel_find(program, aes));
     short pid = mt_shel_writeve(SWM_LAUNCHNOW | SW_DEFDIR, TOSAPP, SHW_PARALLEL,
@@ -1170,6 +1315,10 @@ int main(int argc, char **argv)
         return probe_terminal_signals() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "emucon-cooked"))
         return probe_emucon_command() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "emucon-arrows"))
+        return probe_emucon_arrows() ? EXIT_SUCCESS : EXIT_FAILURE;
+    if (argc == 2 && !strcmp(argv[1], "emucon-quit"))
+        return probe_emucon_quit() ? EXIT_SUCCESS : EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "must-not-run"))
         return EXIT_FAILURE;
     if (argc == 2 && !strcmp(argv[1], "deferred-group"))

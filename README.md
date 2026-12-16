@@ -1,7 +1,27 @@
 # pt/Term
 
-pt/Term is a native AES terminal emulator in development for pTOS.
-`PTTERM.PRG` opens a GEM window with an About dialog and a File menu.
+pt/Term is a native AES terminal emulator in development for pt/OS.
+`PTTERM.PRG` opens a GEM window with Terminal and Encoding menus.
+
+## Terminal settings
+
+The **Terminal** and **Encoding** menus apply to the top pt/Term window. Each
+new window starts with **Auto** for both settings. The check marks show the
+selected settings when you switch windows.
+
+- **Terminal** offers **Auto**, **ANSI** and **Atari VT52**. Auto uses ANSI
+  until it recognizes an Atari-specific escape sequence. A routed
+  `EMUCON.TOS` launch selects Atari emulation immediately in Auto. Atari
+  VT52 understands the Atari console sequences, ANSI CSI/OSC sequences,
+  and TosWin2's ANSI color sequences `ESC 3` and `ESC 4`.
+  For EmuCON sessions, Auto suppresses cursor-key escapes during raw input
+  to preserve the BIOS line editor's keyboard behavior.
+  Choose **ANSI** or **Atari VT52** to send that protocol's arrow keys to
+  raw-mode commands started in EmuCON.
+- **Encoding** offers **Auto**, **UTF-8** and **Atari ST**. Auto identifies
+  the encoding from the first non-ASCII text it can classify. ASCII works
+  in both encodings. For ambiguous output or programs that mix encodings,
+  choose the desired encoding for that window.
 
 ## Build and stage
 
@@ -87,8 +107,8 @@ descriptor above 32767 on Linux when the host limit permits it.
 On pTOS, pt/Term allocates a Unix98 PTY from `V:/dev/ptmx` and shows the
 unlocked slave path (`V:/dev/pts/<n>`) in the window title. A program can
 open that endpoint directly or use it for standard I/O. pt/Term feeds
-slave output into libvterm and sends ASCII keyboard input and libvterm
-replies back to the slave. The backend watches the nonblocking master
+slave output into the terminal model and sends keyboard input in the active
+encoding along with terminal replies back to the slave. The backend watches the nonblocking master
 through `MU_IO` and drains final output before closing after hangup.
 
 Starting shells with controlling terminals and job control depends on

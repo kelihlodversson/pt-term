@@ -11,7 +11,7 @@ enum {
     VR_RECFL = 114, VST_MAP_MODE = 236,
     TEXT_PEN = 1, FILL_PEN = 2,
     TRANSPARENT = 2, TOP_ALIGNED = 5, MAP_UTF16 = 3,
-    TEXT_BOLD = 1, TEXT_UNDERLINE = 8
+    TEXT_BOLD = 1, TEXT_ITALIC = 4, TEXT_UNDERLINE = 8
 };
 
 typedef struct {
@@ -171,6 +171,7 @@ static RenderCell render_cell(const Terminal *terminal, int row, int col)
         result.background = rgb(terminal, cell.attrs.reverse ? cell.fg : cell.bg);
         if (!cell.attrs.conceal && cell.chars[0] != UINT32_MAX) {
             result.effects = (cell.attrs.bold ? TEXT_BOLD : 0) |
+                             (cell.attrs.italic ? TEXT_ITALIC : 0) |
                              (cell.attrs.underline ? TEXT_UNDERLINE : 0);
             result.strike = cell.attrs.strike;
             result.glyph = cell.chars[0] ? cell.chars[0] :

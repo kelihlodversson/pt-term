@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 
 #include "terminal.h"
+#include "atari_st.h"
 
 #include <setjmp.h>
 #include <stddef.h>
@@ -41,9 +42,15 @@ struct Terminal {
     size_t output_start;
     size_t output_length;
     bool output_overflow;
-    bool vt52;
-    enum { VT52_TEXT, VT52_ESCAPE, VT52_COLOR, VT52_ROW, VT52_COLUMN } vt52_state;
-    unsigned vt52_row;
+    TerminalMode mode;
+    TerminalEncoding encoding, detected_encoding;
+    bool atari_console, detected_vt52;
+    enum { INPUT_TEXT, INPUT_ESCAPE, INPUT_STRING, INPUT_STRING_ESCAPE,
+           VT52_PARAMETER, VT52_ROW, VT52_COLUMN } input_state;
+    unsigned vt52_command, vt52_row;
+    VTermPos vt52_saved_cursor;
+    unsigned char utf8[4];
+    unsigned utf8_length, utf8_expected;
     char title[TITLE_CAPACITY];
     char pending_title[TITLE_CAPACITY];
     size_t title_length;
@@ -292,63 +299,311 @@ bool terminal_resize(Terminal *terminal, int rows, int cols)
     return true;
 }
 
-void terminal_set_vt52(Terminal *terminal, bool enabled)
+TerminalMode terminal_mode(const Terminal *terminal)
 {
-    terminal->vt52 = enabled;
-    terminal->vt52_state = VT52_TEXT;
+    return terminal->mode;
 }
 
-static void feed_vt52(Terminal *terminal, const char *bytes, size_t length)
+void terminal_set_mode(Terminal *terminal, TerminalMode mode)
+{
+    if (terminal->mode == mode)
+        return;
+    terminal->mode = mode;
+    terminal->detected_vt52 = false;
+    if (terminal->input_state == VT52_PARAMETER || terminal->input_state == VT52_ROW ||
+        terminal->input_state == VT52_COLUMN)
+        terminal->input_state = INPUT_TEXT;
+}
+
+TerminalEncoding terminal_encoding(const Terminal *terminal)
+{
+    return terminal->encoding;
+}
+
+static TerminalEncoding effective_encoding(const Terminal *terminal)
+{
+    return terminal->encoding == TERMINAL_ENCODING_AUTO ? terminal->detected_encoding :
+                                                          terminal->encoding;
+}
+
+static bool use_vt52(const Terminal *terminal)
+{
+    return terminal->mode == TERMINAL_MODE_ATARI_VT52 ||
+           (terminal->mode == TERMINAL_MODE_AUTO &&
+            (terminal->atari_console || terminal->detected_vt52));
+}
+
+static uint32_t atari_codepoint(unsigned char byte)
+{
+    return byte < 0x80 ? byte : atari_st_high[byte - 0x80];
+}
+
+static void write_atari(Terminal *terminal, unsigned char byte)
+{
+    uint32_t scalar = atari_codepoint(byte);
+    char text[3];
+    size_t size;
+
+    if (scalar < 0x80) {
+        text[0] = (char)scalar;
+        size = 1;
+    } else if (scalar < 0x800) {
+        text[0] = (char)(0xc0 | (scalar >> 6));
+        text[1] = (char)(0x80 | (scalar & 0x3f));
+        size = 2;
+    } else {
+        text[0] = (char)(0xe0 | (scalar >> 12));
+        text[1] = (char)(0x80 | ((scalar >> 6) & 0x3f));
+        text[2] = (char)(0x80 | (scalar & 0x3f));
+        size = 3;
+    }
+    vterm_input_write(terminal->vterm, text, size);
+}
+
+static void reject_utf8(Terminal *terminal)
+{
+    if (effective_encoding(terminal) == TERMINAL_ENCODING_UTF8) {
+        vterm_input_write(terminal->vterm, "\xef\xbf\xbd", 3);
+    } else {
+        terminal->detected_encoding = TERMINAL_ENCODING_ATARI_ST;
+        for (unsigned i = 0; i < terminal->utf8_length; ++i)
+            write_atari(terminal, terminal->utf8[i]);
+    }
+    terminal->utf8_length = 0;
+}
+
+static bool utf8_continuation(const Terminal *terminal, unsigned char byte)
+{
+    if (byte < 0x80 || byte > 0xbf)
+        return false;
+    if (terminal->utf8_length > 1)
+        return true;
+    unsigned char lead = terminal->utf8[0];
+    return (lead != 0xe0 || byte >= 0xa0) && (lead != 0xed || byte <= 0x9f) &&
+           (lead != 0xf0 || byte >= 0x90) && (lead != 0xf4 || byte <= 0x8f);
+}
+
+static void feed_text(Terminal *terminal, unsigned char byte)
+{
+    if (terminal->utf8_length) {
+        if (utf8_continuation(terminal, byte)) {
+            terminal->utf8[terminal->utf8_length++] = byte;
+            if (terminal->utf8_length == terminal->utf8_expected) {
+                terminal->detected_encoding = TERMINAL_ENCODING_UTF8;
+                vterm_input_write(terminal->vterm, (const char *)terminal->utf8,
+                                  terminal->utf8_length);
+                terminal->utf8_length = 0;
+            }
+            return;
+        }
+        reject_utf8(terminal);
+    }
+
+    if (byte < 0x80 || effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST) {
+        write_atari(terminal, byte);
+        return;
+    }
+
+    terminal->utf8[0] = byte;
+    terminal->utf8_length = 1;
+    if (byte < 0xc2 || byte > 0xf4)
+        reject_utf8(terminal);
+    else
+        terminal->utf8_expected = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+}
+
+bool terminal_set_encoding(Terminal *terminal, TerminalEncoding encoding)
+{
+    if (!terminal->vterm || terminal->output_overflow)
+        return false;
+    if (terminal->encoding == encoding)
+        return true;
+    if (setjmp(terminal->allocation_error)) {
+        discard_engine(terminal);
+        return false;
+    }
+
+    terminal->encoding = encoding;
+    terminal->detected_encoding = TERMINAL_ENCODING_AUTO;
+    if (terminal->utf8_length && encoding == TERMINAL_ENCODING_ATARI_ST)
+        reject_utf8(terminal);
+    vterm_screen_flush_damage(terminal->screen);
+    return !terminal->output_overflow;
+}
+
+void terminal_begin_input(Terminal *terminal, bool atari_console)
+{
+    terminal->atari_console = atari_console;
+    terminal->detected_vt52 = false;
+    terminal->detected_encoding = TERMINAL_ENCODING_AUTO;
+    terminal->input_state = INPUT_TEXT;
+    terminal->utf8_length = 0;
+    terminal_output_consume(terminal, terminal->output_length);
+    terminal->vt52_saved_cursor = (VTermPos){0, 0};
+}
+
+bool terminal_end_input(Terminal *terminal)
+{
+    if (!terminal->vterm || terminal->output_overflow)
+        return false;
+    if (setjmp(terminal->allocation_error)) {
+        discard_engine(terminal);
+        return false;
+    }
+    if (terminal->utf8_length)
+        reject_utf8(terminal);
+    vterm_input_write(terminal->vterm, "\x18", 1); /* CAN ends a partial ANSI sequence. */
+    terminal->input_state = INPUT_TEXT;
+    vterm_screen_flush_damage(terminal->screen);
+    return !terminal->output_overflow;
+}
+
+static void vt52_position(Terminal *terminal, unsigned row, unsigned col)
+{
+    char position[sizeof("\x1b[65535;65535H")];
+    int length = snprintf(position, sizeof(position), "\x1b[%u;%uH", row, col);
+    vterm_input_write(terminal->vterm, position, length);
+}
+
+static void vt52_parameter(Terminal *terminal, unsigned char byte)
+{
+    /* The default Atari TT console palette in pixel-value order. */
+    static const unsigned short palette[] = {
+        0xfff, 0xf00, 0x0f0, 0xff0, 0x00f, 0xf0f, 0x0ff, 0xaaa,
+        0x666, 0xf99, 0x9f9, 0xff9, 0x99f, 0xf9f, 0x9ff, 0x000
+    };
+    unsigned command = terminal->vt52_command;
+    char sgr[sizeof("\x1b[48;2;255;255;255m")];
+    int length;
+
+    if (command == 'b' || command == 'c') {
+        unsigned rgb = palette[byte & 15];
+        length = snprintf(sgr, sizeof(sgr), "\x1b[%u;2;%u;%u;%um", command == 'b' ? 38u : 48u,
+                          17 * (rgb >> 8), 17 * ((rgb >> 4) & 15), 17 * (rgb & 15));
+        vterm_input_write(terminal->vterm, sgr, length);
+    } else if (command == '3' || command == '4') {
+        /* TosWin2 uses ASCII 0-7 for color and 9 for the default. */
+        if ((byte >= '0' && byte <= '7') || byte == '9') {
+            const char color[] = {'\x1b', '[', command, byte, 'm'};
+            vterm_input_write(terminal->vterm, color, sizeof(color));
+        }
+    } else {
+        /* TosWin2's effect mask uses the VDI text-effect bit positions. */
+        static const struct { unsigned mask; const char *on, *off; } effects[] = {
+            {1, "\x1b[1m", "\x1b[22m"}, {4, "\x1b[3m", "\x1b[23m"}, {8, "\x1b[4m", "\x1b[24m"}
+        };
+        for (size_t i = 0; i < sizeof(effects) / sizeof(*effects); ++i) {
+            if (!(byte & effects[i].mask))
+                continue;
+            const char *sequence = command == 'y' ? effects[i].on : effects[i].off;
+            vterm_input_write(terminal->vterm, sequence, strlen(sequence));
+        }
+    }
+}
+
+static bool vt52_escape(Terminal *terminal, unsigned char byte)
 {
     static const char *const escape[] = {
         ['A'] = "\x1b[A", ['B'] = "\x1b[B", ['C'] = "\x1b[C", ['D'] = "\x1b[D",
-        ['E'] = "\x1b[2J\x1b[H", ['H'] = "\x1b[H", ['I'] = "\x1bM",
-        ['J'] = "\x1b[J", ['K'] = "\x1b[K", ['L'] = "\x1b[L\r", ['M'] = "\x1b[M\r",
-        ['d'] = "\x1b[1J", ['e'] = "\x1b[?25h", ['f'] = "\x1b[?25l",
-        ['l'] = "\x1b[2K\r", ['o'] = "\x1b[1K", ['p'] = "\x1b[7m", ['q'] = "\x1b[27m",
+        ['E'] = "\x1b[2J\x1b[H", ['F'] = "\x1b(0", ['G'] = "\x1b(B", ['H'] = "\x1b[H",
+        ['I'] = "\x1bM", ['J'] = "\x1b[J", ['K'] = "\x1b[K", ['L'] = "\x1b[L\r",
+        ['M'] = "\x1b[M\r", ['a'] = "\x1b[P", ['d'] = "\x1b[1J", ['e'] = "\x1b[?25h",
+        ['f'] = "\x1b[?25l", ['h'] = "\x1b[4h", ['i'] = "\x1b[4l", ['l'] = "\x1b[2K\r",
+        ['o'] = "\x1b[1K", ['p'] = "\x1b[7m", ['q'] = "\x1b[27m", ['u'] = "\x1b[39;49m",
         ['v'] = "\x1b[?7h", ['w'] = "\x1b[?7l"
     };
 
-    for (size_t i = 0; i < length; ++i) {
-        unsigned char byte = bytes[i];
+    if (byte == 'Y') {
+        terminal->input_state = VT52_ROW;
+    } else if (byte == 'Z') {
+        enqueue_output("\x1b/Z", 3, terminal);
+    } else if (byte == 'j') {
+        terminal->vt52_saved_cursor = terminal_cursor(terminal);
+    } else if (byte == 'k') {
+        vt52_position(terminal, terminal->vt52_saved_cursor.row + 1,
+                      terminal->vt52_saved_cursor.col + 1);
+    } else if (strchr("34bcyz", byte)) {
+        terminal->input_state = VT52_PARAMETER;
+        terminal->vt52_command = byte;
+    } else if (byte < sizeof(escape) / sizeof(*escape) && escape[byte]) {
+        vterm_input_write(terminal->vterm, escape[byte], strlen(escape[byte]));
+    } else {
+        return false;
+    }
+    return true;
+}
 
-        switch (terminal->vt52_state) {
-        case VT52_TEXT:
-            if (byte == '\x1b')
-                terminal->vt52_state = VT52_ESCAPE;
-            else
-                vterm_input_write(terminal->vterm, bytes + i, 1);
-            break;
-        case VT52_ESCAPE:
-            terminal->vt52_state = VT52_TEXT;
-            if (byte == 'Y') {
-                terminal->vt52_state = VT52_ROW;
-            } else if (byte == 'b' || byte == 'c') {
-                /* Atari palette indices have no portable interpretation. */
-                terminal->vt52_state = VT52_COLOR;
-            } else if (byte < sizeof(escape) / sizeof(*escape) && escape[byte]) {
-                vterm_input_write(terminal->vterm, escape[byte], strlen(escape[byte]));
-            } else {
-                const char prefix[] = {'\x1b', byte};
-                vterm_input_write(terminal->vterm, prefix, sizeof(prefix));
-            }
-            break;
-        case VT52_COLOR:
-            terminal->vt52_state = VT52_TEXT;
-            break;
-        case VT52_ROW:
-            terminal->vt52_row = byte < 32 ? 1 : byte - 31;
-            terminal->vt52_state = VT52_COLUMN;
-            break;
-        case VT52_COLUMN: {
-            char position[16];
-            unsigned column = byte < 32 ? 1 : byte - 31;
-            int size = snprintf(position, sizeof(position), "\x1b[%u;%uH", terminal->vt52_row, column);
-            vterm_input_write(terminal->vterm, position, size);
-            terminal->vt52_state = VT52_TEXT;
-            break;
+static void feed_escape(Terminal *terminal, unsigned char byte)
+{
+    if (byte == '\x1b')
+        return;
+    if (byte < 0x20 || byte == 0x7f) {
+        if (byte == 0x18 || byte == 0x1a)
+            terminal->input_state = INPUT_TEXT;
+        feed_text(terminal, byte);
+        return;
+    }
+    terminal->input_state = INPUT_TEXT;
+    /* ESC D/E/H/M and ESC c already have ANSI meanings. */
+    if (terminal->mode == TERMINAL_MODE_AUTO && strchr("34Yabdefhijklopquvwyz", byte))
+        terminal->detected_vt52 = true;
+    if (use_vt52(terminal) && vt52_escape(terminal, byte))
+        return;
+
+    const char prefix[] = {'\x1b', byte};
+    vterm_input_write(terminal->vterm, prefix, sizeof(prefix));
+    if (strchr("]PX^_", byte))
+        terminal->input_state = INPUT_STRING;
+}
+
+static void feed_input_byte(Terminal *terminal, unsigned char byte)
+{
+    switch (terminal->input_state) {
+    case INPUT_TEXT:
+        if (byte == '\x1b') {
+            if (terminal->utf8_length)
+                reject_utf8(terminal);
+            terminal->input_state = INPUT_ESCAPE;
+        } else {
+            feed_text(terminal, byte);
         }
+        break;
+    case INPUT_ESCAPE:
+        feed_escape(terminal, byte);
+        break;
+    case INPUT_STRING:
+        if (byte == '\x1b') {
+            if (terminal->utf8_length)
+                reject_utf8(terminal);
+            terminal->input_state = INPUT_STRING_ESCAPE;
+        } else {
+            feed_text(terminal, byte);
+            if (byte == '\a' || byte == 0x18 || byte == 0x1a)
+                terminal->input_state = INPUT_TEXT;
         }
+        break;
+    case INPUT_STRING_ESCAPE:
+        if (byte == '\\') {
+            vterm_input_write(terminal->vterm, "\x1b\\", 2);
+            terminal->input_state = INPUT_TEXT;
+        } else {
+            vterm_input_write(terminal->vterm, "\x18", 1);
+            terminal->input_state = INPUT_ESCAPE;
+            feed_escape(terminal, byte);
+        }
+        break;
+    case VT52_PARAMETER:
+        vt52_parameter(terminal, byte);
+        terminal->input_state = INPUT_TEXT;
+        break;
+    case VT52_ROW:
+        terminal->vt52_row = byte < 32 ? 1 : byte - 31;
+        terminal->input_state = VT52_COLUMN;
+        break;
+    case VT52_COLUMN:
+        vt52_position(terminal, terminal->vt52_row, byte < 32 ? 1 : byte - 31);
+        terminal->input_state = INPUT_TEXT;
+        break;
     }
 }
 
@@ -379,10 +634,8 @@ static bool feed_bytes(Terminal *terminal, const char *bytes, size_t length,
             if (chunk > budget)
                 chunk = budget;
         }
-        if (terminal->vt52)
-            feed_vt52(terminal, bytes + *consumed, chunk);
-        else
-            chunk = vterm_input_write(terminal->vterm, bytes + *consumed, chunk);
+        for (size_t i = 0; i < chunk; ++i)
+            feed_input_byte(terminal, (unsigned char)bytes[*consumed + i]);
         *consumed += chunk;
     }
     vterm_screen_flush_damage(terminal->screen);
@@ -400,11 +653,32 @@ bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, s
     return feed_bytes(terminal, bytes, length, consumed, true);
 }
 
+bool terminal_atari_key(Terminal *terminal, uint8_t byte)
+{
+    if (effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST) {
+        if (!terminal->vterm || terminal->output_overflow)
+            return false;
+        char key = (char)byte;
+        enqueue_output(&key, 1, terminal);
+        return !terminal->output_overflow;
+    }
+    return terminal_unichar(terminal, atari_codepoint(byte), VTERM_MOD_NONE);
+}
+
 bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers)
 {
     if (!terminal->vterm || terminal->output_overflow || key <= VTERM_KEY_NONE || key >= VTERM_KEY_MAX)
         return false;
-    vterm_keyboard_key(terminal->vterm, key, modifiers & VTERM_ALL_MODS_MASK);
+    if (use_vt52(terminal) && !modifiers && key >= VTERM_KEY_UP && key <= VTERM_KEY_RIGHT) {
+        static const char arrows[] = {
+            [VTERM_KEY_UP - VTERM_KEY_UP] = 'A', [VTERM_KEY_DOWN - VTERM_KEY_UP] = 'B',
+            [VTERM_KEY_RIGHT - VTERM_KEY_UP] = 'C', [VTERM_KEY_LEFT - VTERM_KEY_UP] = 'D'
+        };
+        const char sequence[] = {'\x1b', arrows[key - VTERM_KEY_UP]};
+        enqueue_output(sequence, sizeof(sequence), terminal);
+    } else {
+        vterm_keyboard_key(terminal->vterm, key, modifiers & VTERM_ALL_MODS_MASK);
+    }
     return !terminal->output_overflow;
 }
 

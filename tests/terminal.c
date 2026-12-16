@@ -286,7 +286,7 @@ static void test_vt52(void)
     Terminal *terminal = terminal_create(4, 20, NULL, NULL);
 
     CHECK(terminal);
-    terminal_set_vt52(terminal, true);
+    terminal_set_mode(terminal, TERMINAL_MODE_ATARI_VT52);
     feed(terminal, "stale\x1b");
     feed(terminal, "EEmuCON");
     CHECK(cell(terminal, 0, 0).chars[0] == 'E');
@@ -306,6 +306,84 @@ static void test_vt52(void)
     terminal_destroy(terminal);
 }
 
+static void test_session_modes(void)
+{
+    Terminal *atari = terminal_create(4, 20, NULL, NULL);
+    Terminal *ansi = terminal_create(4, 20, NULL, NULL);
+    const char *output;
+
+    CHECK(atari && ansi && terminal_mode(atari) == TERMINAL_MODE_AUTO &&
+          terminal_encoding(atari) == TERMINAL_ENCODING_AUTO);
+    feed(ansi, "keep\x1b");
+    feed(ansi, "E\xc3");
+    CHECK(cell(ansi, 0, 0).chars[0] == 'k' && !cell(ansi, 1, 0).chars[0]);
+    feed(ansi, "\xbc");
+    CHECK(cell(ansi, 1, 0).chars[0] == 0xfc);
+
+    /* Each extension can be the first Atari escape in a new session. */
+    feed(atari, "\x1by)x");
+    CHECK(cell(atari, 0, 0).chars[0] == 'x' && cell(atari, 0, 0).attrs.bold &&
+          cell(atari, 0, 0).attrs.underline);
+    terminal_begin_input(atari, false);
+    feed(atari, "\x1b[1;1H\x1bz)y");
+    CHECK(cell(atari, 0, 0).chars[0] == 'y' && !cell(atari, 0, 0).attrs.bold &&
+          !cell(atari, 0, 0).attrs.underline);
+    terminal_begin_input(atari, false);
+    feed(atari, "\x1b[1;1HAB\r\x1b" "a");
+    CHECK(cell(atari, 0, 0).chars[0] == 'B');
+    terminal_begin_input(atari, false);
+    feed(atari, "\x1b[2J\x1b[H");
+
+    /* Detect split Atari positioning and keep its ANSI extensions active. */
+    feed(atari, "\x1bY!");
+    feed(atari, "!\x1bj\x1b[3;6H\x1b" "3");
+    feed(atari, "1\x1bk\x81");
+    VTermScreenCell red = cell(atari, 1, 1);
+    CHECK(red.chars[0] == 0xfc && VTERM_COLOR_IS_INDEXED(&red.fg) && red.fg.indexed.idx == 1);
+    feed(atari, "\x1b" "b\x82\x1b" "c\x0f\x1by)G\x1bz)H");
+    VTermScreenCell styled = cell(atari, 1, 2);
+    CHECK(styled.chars[0] == 'G' && styled.attrs.bold && styled.attrs.underline);
+    CHECK(VTERM_COLOR_IS_RGB(&styled.fg) && styled.fg.rgb.red == 0 &&
+          styled.fg.rgb.green == 255 && styled.fg.rgb.blue == 0);
+    CHECK(VTERM_COLOR_IS_RGB(&styled.bg) && styled.bg.rgb.red == 0 &&
+          styled.bg.rgb.green == 0 && styled.bg.rgb.blue == 0);
+    CHECK(cell(atari, 1, 3).chars[0] == 'H' && !cell(atari, 1, 3).attrs.bold);
+
+    feed(atari, "\x1b]2;Atari");
+    feed(atari, "\x1b");
+    feed(atari, "\\\x1bZ");
+    CHECK(!strcmp(terminal_title(atari), "Atari"));
+    CHECK(terminal_key(atari, VTERM_KEY_RIGHT, VTERM_MOD_NONE));
+    CHECK(terminal_atari_key(atari, 0x82));
+    CHECK(terminal_output(atari, &output) == 6 && !memcmp(output, "\x1b/Z\x1b" "C\x82", 6));
+    CHECK(terminal_atari_key(ansi, 0x82));
+    CHECK(terminal_output(ansi, &output) == 2 && !memcmp(output, "\xc3\xa9", 2));
+
+    terminal_set_mode(atari, TERMINAL_MODE_ANSI);
+    CHECK(terminal_set_encoding(atari, TERMINAL_ENCODING_ATARI_ST));
+    terminal_begin_input(atari, true);
+    CHECK(terminal_mode(atari) == TERMINAL_MODE_ANSI &&
+          terminal_encoding(atari) == TERMINAL_ENCODING_ATARI_ST);
+    feed(atari, "\x1b[H\x1b" "E\xc3\xbc");
+    CHECK(cell(atari, 1, 0).chars[0] == 0x05d1 && cell(atari, 1, 1).chars[0] == 0xb6);
+    CHECK(cell(atari, 1, 2).chars[0] == 'G');
+
+    CHECK(terminal_set_encoding(atari, TERMINAL_ENCODING_AUTO));
+    feed(atari, "\x1b[4;1H\xe9");
+    CHECK(!cell(atari, 3, 0).chars[0]);
+    CHECK(terminal_end_input(atari));
+    CHECK(cell(atari, 3, 0).chars[0] == 0x03b8);
+    terminal_set_mode(atari, TERMINAL_MODE_AUTO);
+    terminal_begin_input(atari, false);
+    /* A raw palette byte is part of the escape, not evidence about the charset. */
+    feed(atari, "\x1b" "b\x82\x1b[4;1H\xc3\xbc");
+    VTermScreenCell final = cell(atari, 3, 0);
+    CHECK(final.chars[0] == 0xfc && VTERM_COLOR_IS_RGB(&final.fg) && final.fg.rgb.green == 255);
+
+    terminal_destroy(ansi);
+    terminal_destroy(atari);
+}
+
 int main(void)
 {
     CHECK(!terminal_create(1, 1, NULL, NULL));
@@ -314,6 +392,7 @@ int main(void)
     test_callbacks_and_screens();
     test_output();
     test_vt52();
+    test_session_modes();
     puts("terminal model tests passed");
     return EXIT_SUCCESS;
 }

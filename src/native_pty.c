@@ -28,6 +28,8 @@ struct NativePty {
 static void finish(NativePty *pty, int32_t error)
 {
     if (pty->watched) {
+        if (!terminal_end_input(pty->terminal) && error == E_OK)
+            error = EGENRL;
         aes_loop_unwatch(pty->loop, pty->master);
         pty->watched = false;
     }
@@ -154,6 +156,7 @@ NativePty *native_pty_open(AesLoop *loop, Terminal *terminal, uint16_t rows, uin
         native_pty_close(pty);
         return NULL;
     }
+    terminal_begin_input(terminal, false);
     pty->watched = true;
     snprintf(pty->path, sizeof(pty->path), "V:/dev/pts/%lu", (unsigned long)(uint32_t)number);
     return pty;
@@ -162,8 +165,6 @@ NativePty *native_pty_open(AesLoop *loop, Terminal *terminal, uint16_t rows, uin
 void native_pty_close(NativePty *pty)
 {
     finish(pty, E_OK);
-    if (pty->emucon)
-        terminal_set_vt52(pty->terminal, false);
     free(pty);
 }
 
@@ -213,8 +214,19 @@ bool native_pty_set_emucon(NativePty *pty)
     if (Fcntl(pty->master, (long)(uintptr_t)&settings, PTOS_TCSETS) != 0)
         return false;
     pty->emucon = true;
-    terminal_set_vt52(pty->terminal, true);
+    terminal_begin_input(pty->terminal, true);
     return true;
+}
+
+static bool suppress_legacy_emucon_arrows(const NativePty *pty)
+{
+    struct ptos_termios settings;
+
+    /* Auto preserves compatibility with the BIOS editor. Explicit
+     * terminal modes send cursor keys to the PTY in their own protocol. */
+    return pty->emucon && terminal_mode(pty->terminal) == TERMINAL_MODE_AUTO &&
+           Fcntl(pty->master, (long)(uintptr_t)&settings, PTOS_TCGETS) == 0 &&
+           settings.lflag == 0;
 }
 
 void native_pty_key(NativePty *pty, uint8_t character)
@@ -222,7 +234,19 @@ void native_pty_key(NativePty *pty, uint8_t character)
     if (!native_pty_active(pty) || pty->draining)
         return;
 
-    if (!terminal_unichar(pty->terminal, character, VTERM_MOD_NONE)) {
+    if (!terminal_atari_key(pty->terminal, character)) {
+        finish(pty, EGENRL);
+        return;
+    }
+    update_interests(pty);
+}
+
+void native_pty_arrow(NativePty *pty, VTermKey key)
+{
+    if (!native_pty_active(pty) || pty->draining || suppress_legacy_emucon_arrows(pty))
+        return;
+
+    if (!terminal_key(pty->terminal, key, VTERM_MOD_NONE)) {
         finish(pty, EGENRL);
         return;
     }

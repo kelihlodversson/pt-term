@@ -19,5 +19,6 @@ int32_t native_pty_error(const NativePty *pty);
 bool native_pty_resize(NativePty *pty, uint16_t rows, uint16_t cols);
 bool native_pty_set_emucon(NativePty *pty);
 void native_pty_key(NativePty *pty, uint8_t character);
+void native_pty_arrow(NativePty *pty, VTermKey key);
 
 #endif

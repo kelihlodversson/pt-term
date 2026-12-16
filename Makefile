@@ -72,7 +72,9 @@ build/host/vterm/%.o: $(VTERM_READY)
 	mkdir -p "$(@D)"
 	$(HOST_CC) $(HOST_CFLAGS) $(VTERM_FLAGS) -c "$(VTERM_SOURCE)/src/$*.c" -o "$@"
 
-$(NATIVE_PROGRAM): $(SOURCES) src/terminal.h $(VTERM_NATIVE)
+$(NATIVE_PROGRAM): $(SOURCES) $(VTERM_NATIVE)
+
+$(NATIVE_PROGRAM) $(NATIVE_AES_TEST) $(HOST_PROGRAM) $(HOST_TEST) $(HOST_PTY_TEST): src/atari_st.h
 $(NATIVE_AES_TEST): tests/aes-native.c src/terminal.c $(VTERM_NATIVE)
 
 $(NATIVE_PROGRAM) $(NATIVE_AES_TEST): $(AES_SOURCES) $(AES_HEADERS) $(GEM_INPUTS) Makefile
