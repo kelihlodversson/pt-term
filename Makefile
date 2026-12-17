@@ -87,7 +87,7 @@ $(NATIVE_PROGRAM) $(NATIVE_AES_TEST): $(AES_SOURCES) $(AES_HEADERS) $(GEM_INPUTS
 	    -o "$@" "$(GEM_CRT)" $(filter-out $(GEM_CRT),$(filter %.c %.o,$^)) -laes -lvdi -lc -lgcc $(LDLIBS)
 
 $(GEM_CRT) $(GEM_LIB)/libaes.so $(GEM_LIB)/libvdi.so $(GEM_LIB)/libc.so:
-	@echo "Missing $@. Set GEM_SDK to an installed pTOS GEM development prefix." >&2
+	@echo "Missing $@. Set GEM_SDK to an installed ptOS GEM development prefix." >&2
 	@exit 1
 
 $(RESOURCE): resources/build-rsc.py
@@ -115,7 +115,7 @@ check: $(NATIVE_PROGRAM)
 	sh tests/check-elf.sh "$(TARGET)" "$(TARGET_READELF)" "$(NATIVE_PROGRAM)" "$(INTERPRETER)"
 
 test: $(HOST_PROGRAM) $(HOST_TEST) $(HOST_PTY_TEST)
-	output=$$("$(HOST_PROGRAM)") && test "$$output" = 'pt/Term SDK build probe'
+	output=$$("$(HOST_PROGRAM)") && test "$$output" = 'ptTerm SDK build probe'
 	"$(HOST_TEST)"
 	"$(HOST_PTY_TEST)"
 

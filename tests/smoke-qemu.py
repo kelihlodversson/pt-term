@@ -18,7 +18,7 @@ EMUCON_PASS = b"EmuCON interactive probe passed"
 KITTY_READY = b"CSI u mode ready for QEMU keyboard input"
 LEGACY_READY = b"Legacy mode ready for QEMU keyboard input"
 KITTY_PASS = b"CSI u QEMU keyboard probe passed"
-PROBE_LINE = b"pt/Term AES+MU_IO probe passed"
+PROBE_LINE = b"ptTerm AES+MU_IO probe passed"
 BOOT_TIMEOUT = 60
 
 
@@ -91,10 +91,10 @@ def check_console(command, log, qmp, exercise_emucon, screenshot):
                             if exercise_emucon and not emucon_passed:
                                 raise RuntimeError("The EmuCON interactive probe did not run")
                             return
-                        if message.startswith(b"pt/Term AES+MU_IO probe failed"):
+                        if message.startswith(b"ptTerm AES+MU_IO probe failed"):
                             raise RuntimeError(message.decode(errors="replace"))
                         if message == b"System halted!":
-                            raise RuntimeError("pTOS halted before the probe ran")
+                            raise RuntimeError("ptOS halted before the probe ran")
                     if status is not None:
                         raise RuntimeError(f"QEMU exited with status {status} before the probe ran")
                     time.sleep(0.1)
@@ -109,15 +109,15 @@ def check_console(command, log, qmp, exercise_emucon, screenshot):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the native AES and MU_IO probe in a pTOS guest.")
-    parser.add_argument("ptos", type=Path, help="pTOS checkout with the guest kernel built")
-    parser.add_argument("package", type=Path, help="staged pt/Term package for the guest")
+    parser = argparse.ArgumentParser(description="Run the native AES and MU_IO probe in a ptOS guest.")
+    parser.add_argument("ptos", type=Path, help="ptOS checkout with the guest kernel built")
+    parser.add_argument("package", type=Path, help="staged ptTerm package for the guest")
     parser.add_argument("probe", type=Path, help="native TESTAES.PRG executable")
     parser.add_argument("--target", choices=("arm", "m68k", "x32"), default="arm")
     parser.add_argument("--ovmf-code", type=Path, default=Path("/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--ovmf-vars", type=Path, default=Path("/usr/share/OVMF/OVMF_VARS_4M.fd"))
     parser.add_argument("--log", type=Path, default=Path("build/qemu/serial.log"))
-    parser.add_argument("--emucon", type=Path, help="stock EMUCON.TOS built from the pt/OS checkout")
+    parser.add_argument("--emucon", type=Path, help="stock EMUCON.TOS built from the ptOS checkout")
     parser.add_argument("--screenshot", type=Path, help="capture the EmuCON session before EXIT")
     args = parser.parse_args()
     args.log.parent.mkdir(parents=True, exist_ok=True)
@@ -126,13 +126,13 @@ def main():
         kernels = {"arm": "virt-arm.elf", "m68k": "virt-m68k.elf", "x32": "pc-x86_64.efi"}
         kernel = args.ptos / kernels[args.target]
         if not kernel.is_file():
-            raise FileNotFoundError(f"missing pTOS guest kernel {kernel}")
+            raise FileNotFoundError(f"missing ptOS guest kernel {kernel}")
 
         with tempfile.TemporaryDirectory(prefix="pt-term-qemu-") as directory:
             disk = Path(directory) / "disk.img"
             auto = disk.parent / "AUTO"
             auto.mkdir()
-            # pTOS launches .PRG entries in AUTO and identifies ELF by its header.
+            # ptOS launches .PRG entries in AUTO and identifies ELF by its header.
             shutil.copyfile(args.probe, auto / "TESTAES.PRG")
             shutil.copyfile(args.package / "PTTERM.RSC", auto / "PTTERM.RSC")
             program = disk.parent / "PTTERM"
@@ -188,11 +188,11 @@ def main():
             ], args.log, qmp, bool(args.emucon), args.screenshot)
     except subprocess.CalledProcessError as error:
         print(error.stdout.decode(errors="replace"), file=sys.stderr, end="")
-        parser.exit(1, f"Could not create the pTOS boot disk: {error}\n")
+        parser.exit(1, f"Could not create the ptOS boot disk: {error}\n")
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"QEMU smoke test failed: {error}. Serial log: {args.log}\n")
 
-    print(f"pTOS {args.target} guest ran the pt/Term probe. Serial log: {args.log}")
+    print(f"ptOS {args.target} guest ran the ptTerm probe. Serial log: {args.log}")
 
 
 if __name__ == "__main__":

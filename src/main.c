@@ -34,7 +34,7 @@ static bool check_terminal(void)
 int main(void)
 {
     if (!check_terminal()) {
-        fputs("pt/Term: terminal engine check failed\n", stderr);
+        fputs("ptTerm: terminal engine check failed\n", stderr);
         return EXIT_FAILURE;
     }
 #ifdef PTTERM_NATIVE_GEM
@@ -43,13 +43,13 @@ int main(void)
     int status = EXIT_SUCCESS;
 
     if (error) {
-        fprintf(stderr, "pt/Term: %s\n", error);
+        fprintf(stderr, "ptTerm: %s\n", error);
         status = EXIT_FAILURE;
     }
     while (app.running) {
         int32_t events = aes_app_step(&app, -1);
         if (events < 0 && events != EINTR) {
-            fprintf(stderr, "pt/Term: AES event wait failed (%ld)\n", (long)events);
+            fprintf(stderr, "ptTerm: AES event wait failed (%ld)\n", (long)events);
             status = EXIT_FAILURE;
             break;
         }
@@ -57,6 +57,6 @@ int main(void)
     aes_app_close(&app);
     return status;
 #else
-    return puts("pt/Term SDK build probe") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
+    return puts("ptTerm SDK build probe") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
 #endif
 }

@@ -127,7 +127,7 @@ static void pty_ready(int32_t fd, uint16_t revents, void *data)
                 return;
             }
         } else if (count == 0 || count == EGENRL || (count == EAGAIN && pty->draining)) {
-            /* pTOS returns EGENRL after the last slave closes and its output drains. */
+            /* ptOS returns EGENRL after the last slave closes and its output drains. */
             finish(pty, E_OK);
             return;
         } else if (count != EINTR && count != EAGAIN) {

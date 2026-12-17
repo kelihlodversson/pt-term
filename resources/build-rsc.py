@@ -24,7 +24,7 @@ MENU_BAR_HEIGHT = 0x0201  # One character cell plus two pixels before the AES se
 dialog = [
     (-1, 1, 3, G_BOX, FL3DBAK, OUTLINED, 0x00021100, 0, 0, 32, 7),
     (2, -1, -1, G_STRING, 0, NORMAL, "pt/Term", 12, 1, 7, 1),
-    (3, -1, -1, G_STRING, 0, NORMAL, "Terminal emulator for pTOS", 3, 3, 26, 1),
+    (3, -1, -1, G_STRING, 0, NORMAL, "Terminal emulator for ptOS", 3, 3, 26, 1),
     (0, -1, -1, G_BUTTON, OK_FLAGS | LASTOB, NORMAL, "OK", 12, 5, 8, 1),
 ]
 menu = [

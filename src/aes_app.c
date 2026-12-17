@@ -464,9 +464,9 @@ const char *aes_app_open(AesApp *app)
     app->resource_loaded = true;
     if (!mt_rsrc_gaddr(R_TREE, ABOUT_TREE, &app->about, &app->aes) ||
         !mt_rsrc_gaddr(R_TREE, MENU_TREE, &app->menu, &app->aes))
-        return "could not find the pt/Term resource trees";
+        return "could not find the ptTerm resource trees";
     if (!mt_menu_bar(app->menu, MENU_INSTALL, &app->aes))
-        return "could not install the pt/Term menu";
+        return "could not install the ptTerm menu";
     app->menu_installed = true;
 
     AesSession *session = open_session(app);

@@ -9,7 +9,7 @@ case ${1:-} in
 esac
 
 if ! command -v dpkg >/dev/null || [[ $(dpkg --print-architecture) != amd64 ]]; then
-    echo 'The pinned pTOS SDK packages require an amd64 APT host.' >&2
+    echo 'The pinned ptOS SDK packages require an amd64 APT host.' >&2
     exit 1
 fi
 

@@ -31,7 +31,7 @@ if ! printf '%s\n' "$header" | awk -F ': *' -v machine="$machine" -v order="$ord
 fi
 
 if ! printf '%s\n' "$program_headers" | grep -Fq "[Requesting program interpreter: $interpreter]"; then
-    printf 'Expected the pTOS ELF interpreter %s\n%s\n' "$interpreter" "$program_headers" >&2
+    printf 'Expected the ptOS ELF interpreter %s\n%s\n' "$interpreter" "$program_headers" >&2
     exit 1
 fi
 
