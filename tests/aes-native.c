@@ -475,7 +475,7 @@ static bool expect_window(AesApp *app, const GRECT *expected)
 
 static bool check_physical_bios_console(void)
 {
-    static const char marker[] = "\r\npt/Term physical BIOS tab\tOK\r\n";
+    static const char marker[] = "\r\nptTerm physical BIOS tab\tOK\r\n";
     gemdos_fd_t saved = Fdup(-1);
     gemdos_fd_t physical = Fopen("V:/dev/con", O_RDWR);
 
