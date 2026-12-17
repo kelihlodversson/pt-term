@@ -74,7 +74,10 @@ def check_console(command, log, qmp, target, exercise_emucon, screenshot):
                                          ("shift", "f11"), ("shift", "f12")]
                             send_keys(qmp, keys)
                         elif message == LEGACY_READY:
-                            send_keys(qmp, [("ctrl", "i"), "esc"])
+                            keys = [("ctrl", "i"), "esc"]
+                            if target == "x32":
+                                keys += ["f11", "f12", ("shift", "f11"), ("shift", "f12")]
+                            send_keys(qmp, keys)
                         elif message == KITTY_PASS:
                             kitty_passed = True
                         elif message == EMUCON_READY:

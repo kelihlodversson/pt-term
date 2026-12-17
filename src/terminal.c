@@ -66,8 +66,6 @@ struct Terminal {
     bool title_discarded;
 };
 
-static bool use_vt52(const Terminal *terminal);
-
 static bool valid_size(int rows, int cols)
 {
     return rows >= 1 && rows <= TERMINAL_MAX_ROWS && cols >= 2 && cols <= TERMINAL_MAX_COLS &&
@@ -153,7 +151,7 @@ static int keyboard_csi(const char *leader, const long args[], int count,
     Terminal *terminal = user;
 
     if (command != 'u' || !leader || !leader[0] || leader[1] || intermed ||
-        use_vt52(terminal) || count > 2 || count < 1 ||
+        terminal_uses_vt52(terminal) || count > 2 || count < 1 ||
         CSI_ARG_HAS_MORE(args[0]) || (count == 2 && CSI_ARG_HAS_MORE(args[1])))
         return 0;
 
@@ -404,7 +402,7 @@ static TerminalEncoding effective_encoding(const Terminal *terminal)
                                                           terminal->encoding;
 }
 
-static bool use_vt52(const Terminal *terminal)
+bool terminal_uses_vt52(const Terminal *terminal)
 {
     return terminal->mode == TERMINAL_MODE_ATARI_VT52 ||
            (terminal->mode == TERMINAL_MODE_AUTO &&
@@ -626,7 +624,7 @@ static void feed_escape(Terminal *terminal, unsigned char byte)
     /* ESC D/E/H/M and ESC c already have ANSI meanings. */
     if (terminal->mode == TERMINAL_MODE_AUTO && strchr("34Yabdefhijklopquvwyz", byte))
         terminal->detected_vt52 = true;
-    if (use_vt52(terminal) && vt52_escape(terminal, byte))
+    if (terminal_uses_vt52(terminal) && vt52_escape(terminal, byte))
         return;
 
     if (byte == 'c') {
@@ -753,7 +751,7 @@ bool terminal_atari_key(Terminal *terminal, uint8_t byte, VTermModifier modifier
 
 bool terminal_kitty_keyboard(const Terminal *terminal)
 {
-    return !use_vt52(terminal) && keyboard_flags(&terminal->keyboard[terminal->alternate_screen]);
+    return !terminal_uses_vt52(terminal) && keyboard_flags(&terminal->keyboard[terminal->alternate_screen]);
 }
 
 static void kitty_key_code(Terminal *terminal, unsigned code, char final, VTermModifier modifiers)
@@ -808,7 +806,7 @@ bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers)
 {
     if (!terminal->vterm || terminal->output_overflow || key <= VTERM_KEY_NONE || key >= VTERM_KEY_MAX)
         return false;
-    if (use_vt52(terminal) && !modifiers && key >= VTERM_KEY_UP && key <= VTERM_KEY_RIGHT) {
+    if (terminal_uses_vt52(terminal) && !modifiers && key >= VTERM_KEY_UP && key <= VTERM_KEY_RIGHT) {
         static const char arrows[] = {
             [VTERM_KEY_UP - VTERM_KEY_UP] = 'A', [VTERM_KEY_DOWN - VTERM_KEY_UP] = 'B',
             [VTERM_KEY_RIGHT - VTERM_KEY_UP] = 'C', [VTERM_KEY_LEFT - VTERM_KEY_UP] = 'D'

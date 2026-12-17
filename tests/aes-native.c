@@ -584,6 +584,9 @@ static bool check_packaged_pty(AESGLOBAL *aes)
     puts("Legacy mode ready for QEMU keyboard input");
     fflush(stdout);
     VERIFY(expect_packaged_reply(aes, slave, "\t\x1b"));
+#if defined(__x86_64__)
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[23~\x1b[24~\x1b[23;2~\x1b[24;2~"));
+#endif
     puts("CSI u QEMU keyboard probe passed");
     VERIFY(Fclose(slave) == 0);
     return true;

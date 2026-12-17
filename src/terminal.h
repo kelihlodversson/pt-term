@@ -26,6 +26,7 @@ bool terminal_resize(Terminal *terminal, int rows, int cols);
 bool terminal_feed(Terminal *terminal, const char *bytes, size_t length);
 TerminalMode terminal_mode(const Terminal *terminal);
 void terminal_set_mode(Terminal *terminal, TerminalMode mode);
+bool terminal_uses_vt52(const Terminal *terminal);
 TerminalEncoding terminal_encoding(const Terminal *terminal);
 bool terminal_set_encoding(Terminal *terminal, TerminalEncoding encoding);
 /* Start fresh detection while retaining the window's explicit choices. */

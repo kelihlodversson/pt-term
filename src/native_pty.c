@@ -7,13 +7,10 @@
 #include <gemerror.h>
 #include <pty_abi.h>
 
-#if __has_include(<ptos_keycodes.h>)
-#include <ptos_keycodes.h>
-#endif
-
 #include "native_pty.h"
 
 enum { IO_CHUNK = 1024 };
+enum { ATARI_SCAN_UNDO = 0x61, ATARI_SCAN_HELP = 0x62 };
 
 struct NativePty {
     AesLoop *loop;
@@ -309,7 +306,9 @@ static VTermKey atari_function_key(unsigned scan, VTermModifier *modifiers)
         [0x1c] = VTERM_KEY_ENTER, [0x47] = VTERM_KEY_HOME, [0x49] = VTERM_KEY_PAGEUP,
         [0x4a] = VTERM_KEY_KP_MINUS, [0x4e] = VTERM_KEY_KP_PLUS,
         [0x4f] = VTERM_KEY_END, [0x51] = VTERM_KEY_PAGEDOWN, [0x52] = VTERM_KEY_INS,
-        [0x53] = VTERM_KEY_DEL, [0x65] = VTERM_KEY_KP_DIVIDE, [0x66] = VTERM_KEY_KP_MULT,
+        [0x53] = VTERM_KEY_DEL, [ATARI_SCAN_UNDO] = VTERM_KEY_FUNCTION(12),
+        [ATARI_SCAN_HELP] = VTERM_KEY_FUNCTION(11),
+        [0x65] = VTERM_KEY_KP_DIVIDE, [0x66] = VTERM_KEY_KP_MULT,
         [0x67] = VTERM_KEY_KP_7, [0x68] = VTERM_KEY_KP_8, [0x69] = VTERM_KEY_KP_9,
         [0x6a] = VTERM_KEY_KP_4, [0x6b] = VTERM_KEY_KP_5, [0x6c] = VTERM_KEY_KP_6,
         [0x6d] = VTERM_KEY_KP_1, [0x6e] = VTERM_KEY_KP_2, [0x6f] = VTERM_KEY_KP_3,
@@ -322,16 +321,6 @@ static VTermKey atari_function_key(unsigned scan, VTermModifier *modifiers)
         return arrow;
     if (scan >= 0x3b && scan <= 0x44)
         return VTERM_KEY_FUNCTION(scan - 0x3b + 1);
-#if defined(__x86_64__) && defined(PTOS_KEY_PC_F11)
-    if (scan == PTOS_KEY_PC_F11)
-        return VTERM_KEY_FUNCTION(11);
-    if (scan == PTOS_KEY_PC_F12)
-        return VTERM_KEY_FUNCTION(12);
-#elif defined(__x86_64__)
-    /* Older pt/OS builds used the colliding scan codes for unshifted F11/F12. */
-    if (!(*modifiers & VTERM_MOD_SHIFT) && (scan == 0x57 || scan == 0x58))
-        return VTERM_KEY_FUNCTION(scan - 0x57 + 11);
-#endif
     /* IKBD uses distinct scan codes for Shift+F1 through Shift+F10 and
      * for Ctrl+Left, Ctrl+Right and Ctrl+Home. */
     if (scan >= 0x54 && scan <= 0x5d) {
@@ -350,7 +339,9 @@ void native_pty_aes_key(NativePty *pty, uint16_t key, uint16_t state)
 
     if (!native_pty_active(pty) || pty->draining)
         return;
-    if (!terminal_kitty_keyboard(pty->terminal)) {
+    bool help_or_undo = scan == ATARI_SCAN_HELP || scan == ATARI_SCAN_UNDO;
+    if (!terminal_kitty_keyboard(pty->terminal) &&
+        (!help_or_undo || terminal_uses_vt52(pty->terminal))) {
         uint8_t upper = byte & ~0x20;
         VTermKey arrow = atari_arrow(scan);
 

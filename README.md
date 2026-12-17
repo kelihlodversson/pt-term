@@ -37,9 +37,10 @@ reports modified keys delivered by AES. The query returns the supported
 active flag. Repeat/release events, alternate key codes and associated text
 are outside this subset.
 
-On x32, the pinned pt/OS build reports distinct AES scan codes for PC F11
-and F12. The QEMU smoke test checks Shift+F11 and Shift+F12 alongside
-Shift+F4 and Shift+F5.
+ANSI sessions send F11 and F12 for Atari Help and Undo, including when
+the kitty protocol is disabled. The pinned pt/OS build maps PC F11 and
+F12 to Help and Undo on x32. The QEMU smoke test checks Shift+F11 and
+Shift+F12 alongside Shift+F4 and Shift+F5.
 
 ## Build and stage
 
