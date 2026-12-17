@@ -13,7 +13,7 @@ case $2 in
     m68k) config=virt-m68k-desktop; abi=M68K ;;
     arm)  config=virt-arm-desktop;  abi=ARM ;;
     x32)  config=pc-x86_64-desktop;  abi=X32 ;;
-    *) echo "Unsupported pTOS target: $2" >&2; exit 2 ;;
+    *) echo "Unsupported ptOS target: $2" >&2; exit 2 ;;
 esac
 
 runtime="obj/ldso/runtime/GEMSYS/LIB/$abi"
@@ -55,7 +55,7 @@ if [[ -f "$ptos/include/job_control.h" ]]; then
 fi
 {
     cat <<'HEADER'
-/* Native AES and the VDI client ABI from pTOS GEMlib's mt_gem.h. */
+/* Native AES and the VDI client ABI from ptOS GEMlib's mt_gem.h. */
 #ifndef PTOS_SDK_MT_GEM_H
 #define PTOS_SDK_MT_GEM_H
 

@@ -22,7 +22,7 @@
 
 #define VERIFY(condition) do { \
     if (!(condition)) { \
-        fprintf(stderr, "pt/Term AES+MU_IO probe failed at line %d: %s\n", __LINE__, #condition); \
+        fprintf(stderr, "ptTerm AES+MU_IO probe failed at line %d: %s\n", __LINE__, #condition); \
         return false; \
     } \
 } while (0)
@@ -469,13 +469,13 @@ static bool expect_window(AesApp *app, const GRECT *expected)
             current.g_w == expected->g_w && current.g_h == expected->g_h)
             return true;
     }
-    fprintf(stderr, "pt/Term AES+MU_IO probe failed: expected window geometry\n");
+    fprintf(stderr, "ptTerm AES+MU_IO probe failed: expected window geometry\n");
     return false;
 }
 
 static bool check_physical_bios_console(void)
 {
-    static const char marker[] = "\r\npt/Term physical BIOS tab\tOK\r\n";
+    static const char marker[] = "\r\nptTerm physical BIOS tab\tOK\r\n";
     gemdos_fd_t saved = Fdup(-1);
     gemdos_fd_t physical = Fopen("V:/dev/con", O_RDWR);
 
@@ -540,7 +540,7 @@ static bool expect_packaged_reply(AESGLOBAL *aes, gemdos_fd_t slave, const char 
         received += (size_t)count;
     }
     if (memcmp(bytes, expected, length)) {
-        fputs("Unexpected packaged pt/Term reply:", stderr);
+        fputs("Unexpected packaged ptTerm reply:", stderr);
         for (size_t i = 0; i < length; ++i)
             fprintf(stderr, " %02x", (unsigned)(unsigned char)bytes[i]);
         fputc('\n', stderr);
@@ -1385,10 +1385,10 @@ int main(int argc, char **argv)
     AesApp app;
     const char *error = aes_app_open(&app);
     if (error)
-        fprintf(stderr, "pt/Term AES+MU_IO probe failed: %s\n", error);
+        fprintf(stderr, "ptTerm AES+MU_IO probe failed: %s\n", error);
     bool ok = !error && check_app(&app);
     aes_app_close(&app);
     if (!ok || !check_packaged_program() || !check_tosrun())
         return EXIT_FAILURE;
-    return puts("pt/Term AES+MU_IO probe passed") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
+    return puts("ptTerm AES+MU_IO probe passed") == EOF ? EXIT_FAILURE : EXIT_SUCCESS;
 }

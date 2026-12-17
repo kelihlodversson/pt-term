@@ -15,7 +15,7 @@ typedef struct {
     char *const *argv;
     char *const *envp; /* NULL inherits the parent's environment. */
     const char *cwd;  /* NULL inherits the parent's directory. */
-    const char *term; /* NULL uses "dumb" until pt/Term has its own terminfo. */
+    const char *term; /* NULL uses "dumb" until ptTerm has its own terminfo. */
     int rows, cols;
 } PtyLaunch;
 

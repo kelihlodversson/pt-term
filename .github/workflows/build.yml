@@ -30,18 +30,18 @@ jobs:
           - {target: x32, package: x86-64, kernel: pc-x86_64.efi, qemu: "qemu-system-x86 ovmf"}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Install the pinned pt/OS SDK
+      - name: Install the pinned ptOS SDK
         env:
           SDK_PACKAGE: ${{ matrix.package }}
         run: bash tools/install-ptos-toolchain.sh "$SDK_PACKAGE"
-      - name: Check out the pinned pt/OS graphics SDK source
+      - name: Check out the pinned ptOS graphics SDK source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: kelihlodversson/ptOS
-          ref: cbac00495646cd1551d43cbadbdc5c783bbd7e89 # pt/OS #1200
+          ref: cbac00495646cd1551d43cbadbdc5c783bbd7e89 # ptOS #1200
           path: build/ptos-sdk-source
           persist-credentials: false
-      - name: Build and install the pt/OS GEM development files
+      - name: Build and install the ptOS GEM development files
         env:
           TARGET: ${{ matrix.target }}
           KERNEL: ${{ matrix.kernel }}
@@ -77,7 +77,7 @@ jobs:
           python3 tests/smoke-qemu.py --target "$TARGET" \
             --emucon build/ptos-sdk-source/cli/emucon.tos \
             build/ptos-sdk-source "dist/$TARGET" "build/$TARGET/TESTAES.PRG"
-          grep -Fq $'pt/Term physical BIOS tab\tOK' build/qemu/serial.log
+          grep -Fq $'ptTerm physical BIOS tab\tOK' build/qemu/serial.log
           grep -Fq 'CSI u QEMU keyboard probe passed' build/qemu/serial.log
           grep -Fq 'Shift+F4/F5 and Shift+F11/F12 probe passed' build/qemu/serial.log
           grep -Fq 'Page Up/Down produce Atari keypad parentheses' build/qemu/serial.log
