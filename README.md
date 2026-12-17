@@ -230,7 +230,7 @@ For m68k or x32, pass `--target m68k` or `--target x32` and supply the
 corresponding package and probe. Build `virt-m68k.elf` or `pc-x86_64.efi`
 from the matching desktop configuration. The x32 guest uses OVMF.
 
-The [project roadmap](https://github.com/kelihlodversson/pt-term/issues/1)
+The [project roadmap](https://github.com/kelihlodversson/ptTerm/issues/1)
 tracks libvterm, PTYs, the AES event loop and the VDI renderer.
 
 
