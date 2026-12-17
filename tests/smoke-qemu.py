@@ -70,7 +70,8 @@ def check_console(command, log, qmp, target, exercise_emucon, screenshot):
                                     "f3", ("shift", "f4"), "delete", "backspace", "a",
                                     ("ctrl", "tab"), ("shift", "ret"), ("ctrl", "backspace"), "ret"]
                             if target == "x32":
-                                keys += ["f11", "f12"]
+                                keys += ["f11", "f12", ("shift", "f4"), ("shift", "f5"),
+                                         ("shift", "f11"), ("shift", "f12")]
                             send_keys(qmp, keys)
                         elif message == LEGACY_READY:
                             send_keys(qmp, [("ctrl", "i"), "esc"])

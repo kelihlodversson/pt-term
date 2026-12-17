@@ -46,6 +46,9 @@ headers=(
     mform.h gem_lifecycle.h gem_shelw.h grect.h portab.h pty_abi.h aes_tosrun_abi.h
     libvdi_display.h libvdi_surface.h libvdi_driver.h vdi_linea.h
 )
+if [[ -f "$ptos/include/ptos_keycodes.h" ]]; then
+    headers+=(ptos_keycodes.h)
+fi
 install -d "$prefix/include" "$prefix/lib"
 for header in "${headers[@]}"; do
     install -m 644 "$ptos/include/$header" "$prefix/include/"

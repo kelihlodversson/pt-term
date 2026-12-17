@@ -7,6 +7,10 @@
 #include <gemerror.h>
 #include <pty_abi.h>
 
+#if __has_include(<ptos_keycodes.h>)
+#include <ptos_keycodes.h>
+#endif
+
 #include "native_pty.h"
 
 enum { IO_CHUNK = 1024 };
@@ -318,8 +322,13 @@ static VTermKey atari_function_key(unsigned scan, VTermModifier *modifiers)
         return arrow;
     if (scan >= 0x3b && scan <= 0x44)
         return VTERM_KEY_FUNCTION(scan - 0x3b + 1);
-#if defined(__x86_64__)
-    /* The PC's PS/2 F11 and F12 codes overlap Atari's shifted F4 and F5. */
+#if defined(__x86_64__) && defined(PTOS_KEY_PC_F11)
+    if (scan == PTOS_KEY_PC_F11)
+        return VTERM_KEY_FUNCTION(11);
+    if (scan == PTOS_KEY_PC_F12)
+        return VTERM_KEY_FUNCTION(12);
+#elif defined(__x86_64__)
+    /* Older pt/OS builds used the colliding scan codes for unshifted F11/F12. */
     if (!(*modifiers & VTERM_MOD_SHIFT) && (scan == 0x57 || scan == 0x58))
         return VTERM_KEY_FUNCTION(scan - 0x57 + 11);
 #endif

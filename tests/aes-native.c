@@ -575,6 +575,8 @@ static bool check_packaged_pty(AESGLOBAL *aes)
     VERIFY(expect_packaged_reply(aes, slave, "\x1b[9;5u\x1b[13;2u\x1b[127;5u\r"));
 #if defined(__x86_64__)
     VERIFY(expect_packaged_reply(aes, slave, "\x1b[23~\x1b[24~"));
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[14;2~\x1b[15;2~\x1b[23;2~\x1b[24;2~"));
+    puts("x32 Shift+F4/F5 and Shift+F11/F12 probe passed");
 #endif
 
     VERIFY(Fwrite(slave, sizeof(pop) - 1, pop) == sizeof(pop) - 1);
