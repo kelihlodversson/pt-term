@@ -39,9 +39,10 @@ are outside this subset.
 
 ANSI sessions send F11 and F12 for Atari Help and Undo, including when
 the kitty protocol is disabled. The pinned pt/OS build maps PC F11 and
-F12 to Help and Undo on PS/2, USB HID and virtio-input keyboards. The
-QEMU smoke test checks Shift+F11 and Shift+F12 alongside Shift+F4 and
-Shift+F5 on ARM, m68k and x32.
+F12 to Help and Undo on PS/2, USB HID and virtio-input keyboards. Page Up
+and Page Down produce keypad `(` and `)`. The QEMU smoke test checks these
+mappings and distinguishes Shift+F11/F12 from Shift+F4/F5 on ARM, m68k
+and x32.
 
 ## Build and stage
 

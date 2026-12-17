@@ -70,11 +70,11 @@ def check_console(command, log, qmp, exercise_emucon, screenshot):
                                     "f3", ("shift", "f4"), "delete", "backspace", "a",
                                     ("ctrl", "tab"), ("shift", "ret"), ("ctrl", "backspace"), "ret",
                                     "f11", "f12", ("shift", "f4"), ("shift", "f5"),
-                                    ("shift", "f11"), ("shift", "f12")]
+                                    ("shift", "f11"), ("shift", "f12"), "pgup", "pgdn"]
                             send_keys(qmp, keys)
                         elif message == LEGACY_READY:
                             send_keys(qmp, [("ctrl", "i"), "esc", "f11", "f12",
-                                            ("shift", "f11"), ("shift", "f12")])
+                                            ("shift", "f11"), ("shift", "f12"), "pgup", "pgdn"])
                         elif message == KITTY_PASS:
                             kitty_passed = True
                         elif message == EMUCON_READY:

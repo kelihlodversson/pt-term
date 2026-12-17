@@ -574,15 +574,16 @@ static bool check_packaged_pty(AESGLOBAL *aes)
                                             "\x1b[1;2A\x1b[13~\x1b[14;2~\x1b[3~\x7f" "a"));
     VERIFY(expect_packaged_reply(aes, slave, "\x1b[9;5u\x1b[13;2u\x1b[127;5u\r"));
     VERIFY(expect_packaged_reply(aes, slave, "\x1b[23~\x1b[24~"));
-    VERIFY(expect_packaged_reply(aes, slave, "\x1b[14;2~\x1b[15;2~\x1b[23;2~\x1b[24;2~"));
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[14;2~\x1b[15;2~\x1b[23;2~\x1b[24;2~()"));
 
     VERIFY(Fwrite(slave, sizeof(pop) - 1, pop) == sizeof(pop) - 1);
     VERIFY(expect_packaged_reply(aes, slave, "\x1b[?0u"));
     puts("Legacy mode ready for QEMU keyboard input");
     fflush(stdout);
     VERIFY(expect_packaged_reply(aes, slave, "\t\x1b"));
-    VERIFY(expect_packaged_reply(aes, slave, "\x1b[23~\x1b[24~\x1b[23;2~\x1b[24;2~"));
+    VERIFY(expect_packaged_reply(aes, slave, "\x1b[23~\x1b[24~\x1b[23;2~\x1b[24;2~()"));
     puts("Shift+F4/F5 and Shift+F11/F12 probe passed");
+    puts("Page Up/Down produce Atari keypad parentheses");
     puts("CSI u QEMU keyboard probe passed");
     VERIFY(Fclose(slave) == 0);
     return true;
