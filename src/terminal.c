@@ -14,7 +14,9 @@ enum {
     FEED_CHUNK = 4096,
     OUTPUT_CAPACITY = 4096,
     REPLY_RESERVE = 512,
-    TITLE_CAPACITY = 256
+    TITLE_CAPACITY = 256,
+    KITTY_DISAMBIGUATE = 1,
+    KEYBOARD_STACK_CAPACITY = 16
 };
 
 /* libvterm assumes its allocator succeeds, even midway through resize.
@@ -27,6 +29,11 @@ union Allocation {
         size_t size;
     } block;
 };
+
+typedef struct {
+    uint8_t flags[KEYBOARD_STACK_CAPACITY];
+    unsigned length;
+} KeyboardStack;
 
 struct Terminal {
     VTerm *vterm;
@@ -45,6 +52,8 @@ struct Terminal {
     TerminalMode mode;
     TerminalEncoding encoding, detected_encoding;
     bool atari_console, detected_vt52;
+    bool alternate_screen;
+    KeyboardStack keyboard[2];
     enum { INPUT_TEXT, INPUT_ESCAPE, INPUT_STRING, INPUT_STRING_ESCAPE,
            VT52_PARAMETER, VT52_ROW, VT52_COLUMN } input_state;
     unsigned vt52_command, vt52_row;
@@ -131,6 +140,69 @@ static void enqueue_output(const char *bytes, size_t length, void *user)
     terminal->output_length += length;
 }
 
+static unsigned keyboard_flags(const KeyboardStack *stack)
+{
+    return stack->length ? stack->flags[stack->length - 1] : 0;
+}
+
+static int keyboard_csi(const char *leader, const long args[], int count,
+                        const char *intermed, char command, void *user)
+{
+    Terminal *terminal = user;
+
+    if (command != 'u' || !leader || !leader[0] || leader[1] || intermed ||
+        terminal_uses_vt52(terminal) || count > 2 || count < 1 ||
+        CSI_ARG_HAS_MORE(args[0]) || (count == 2 && CSI_ARG_HAS_MORE(args[1])))
+        return 0;
+
+    KeyboardStack *stack = &terminal->keyboard[terminal->alternate_screen];
+    unsigned value = CSI_ARG_OR(args[0], 0);
+    unsigned flags = value & KITTY_DISAMBIGUATE;
+
+    switch (leader[0]) {
+    case '?':
+        if (count != 1 || !CSI_ARG_IS_MISSING(args[0]))
+            return 0;
+        enqueue_output(keyboard_flags(stack) ? "\x1b[?1u" : "\x1b[?0u", 5, terminal);
+        break;
+    case '=': {
+        unsigned mode = count == 2 ? CSI_ARG_OR(args[1], 1) : 1;
+        unsigned current = keyboard_flags(stack);
+
+        if (mode == 2)
+            flags |= current;
+        else if (mode == 3)
+            flags = current & ~flags;
+        else if (mode != 1)
+            return 0;
+        if (!stack->length)
+            stack->length = 1;
+        stack->flags[stack->length - 1] = flags;
+        break;
+    }
+    case '>':
+        if (count != 1)
+            return 0;
+        if (stack->length == KEYBOARD_STACK_CAPACITY) {
+            memmove(stack->flags, stack->flags + 1, sizeof(stack->flags) - 1);
+            --stack->length;
+        }
+        stack->flags[stack->length++] = flags;
+        break;
+    case '<':
+        if (count != 1)
+            return 0;
+        value = CSI_ARG_OR(args[0], 1);
+        stack->length -= value < stack->length ? value : stack->length;
+        break;
+    default:
+        return 0;
+    }
+    return 1;
+}
+
+static const VTermStateFallbacks state_fallbacks = { .csi = keyboard_csi };
+
 static int damage(VTermRect rect, void *user)
 {
     Terminal *terminal = user;
@@ -188,6 +260,9 @@ static int set_property(VTermProp prop, VTermValue *value, void *user)
         };
         value = &title;
     }
+
+    if (prop == VTERM_PROP_ALTSCREEN)
+        terminal->alternate_screen = value->boolean;
 
     if (terminal->callbacks.settermprop)
         terminal->callbacks.settermprop(prop, value, terminal->user);
@@ -272,6 +347,7 @@ Terminal *terminal_create(int rows, int cols, const VTermScreenCallbacks *callba
         .sb_clear = terminal->callbacks.sb_clear ? clear_history : NULL,
     };
     vterm_screen_set_callbacks(terminal->screen, &terminal->screen_callbacks, terminal);
+    vterm_state_set_unrecognised_fallbacks(terminal->state, &state_fallbacks, terminal);
     return terminal;
 }
 
@@ -326,7 +402,7 @@ static TerminalEncoding effective_encoding(const Terminal *terminal)
                                                           terminal->encoding;
 }
 
-static bool use_vt52(const Terminal *terminal)
+bool terminal_uses_vt52(const Terminal *terminal)
 {
     return terminal->mode == TERMINAL_MODE_ATARI_VT52 ||
            (terminal->mode == TERMINAL_MODE_AUTO &&
@@ -440,6 +516,7 @@ void terminal_begin_input(Terminal *terminal, bool atari_console)
     terminal->utf8_length = 0;
     terminal_output_consume(terminal, terminal->output_length);
     terminal->vt52_saved_cursor = (VTermPos){0, 0};
+    memset(terminal->keyboard, 0, sizeof(terminal->keyboard));
 }
 
 bool terminal_end_input(Terminal *terminal)
@@ -547,9 +624,15 @@ static void feed_escape(Terminal *terminal, unsigned char byte)
     /* ESC D/E/H/M and ESC c already have ANSI meanings. */
     if (terminal->mode == TERMINAL_MODE_AUTO && strchr("34Yabdefhijklopquvwyz", byte))
         terminal->detected_vt52 = true;
-    if (use_vt52(terminal) && vt52_escape(terminal, byte))
+    if (terminal_uses_vt52(terminal) && vt52_escape(terminal, byte))
         return;
 
+    if (byte == 'c') {
+        memset(terminal->keyboard, 0, sizeof(terminal->keyboard));
+        if (terminal->alternate_screen)
+            vterm_state_set_termprop(terminal->state, VTERM_PROP_ALTSCREEN,
+                                     &(VTermValue){ .boolean = false });
+    }
     const char prefix[] = {'\x1b', byte};
     vterm_input_write(terminal->vterm, prefix, sizeof(prefix));
     if (strchr("]PX^_", byte))
@@ -653,30 +736,85 @@ bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, s
     return feed_bytes(terminal, bytes, length, consumed, true);
 }
 
-bool terminal_atari_key(Terminal *terminal, uint8_t byte)
+bool terminal_atari_key(Terminal *terminal, uint8_t byte, VTermModifier modifiers)
 {
-    if (effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST) {
+    if (!modifiers && effective_encoding(terminal) == TERMINAL_ENCODING_ATARI_ST &&
+        !(byte == '\x1b' && terminal_kitty_keyboard(terminal))) {
         if (!terminal->vterm || terminal->output_overflow)
             return false;
         char key = (char)byte;
         enqueue_output(&key, 1, terminal);
         return !terminal->output_overflow;
     }
-    return terminal_unichar(terminal, atari_codepoint(byte), VTERM_MOD_NONE);
+    return terminal_unichar(terminal, atari_codepoint(byte), modifiers);
+}
+
+bool terminal_kitty_keyboard(const Terminal *terminal)
+{
+    return !terminal_uses_vt52(terminal) && keyboard_flags(&terminal->keyboard[terminal->alternate_screen]);
+}
+
+static void kitty_key_code(Terminal *terminal, unsigned code, char final, VTermModifier modifiers)
+{
+    char bytes[sizeof("\x1b[1114111;8u")];
+    int length;
+
+    if (modifiers)
+        length = snprintf(bytes, sizeof(bytes), "\x1b[%u;%u%c", code, 1u + modifiers, final);
+    else if (code == 1 && final != 'u')
+        length = snprintf(bytes, sizeof(bytes), "\x1b[%c", final);
+    else
+        length = snprintf(bytes, sizeof(bytes), "\x1b[%u%c", code, final);
+    enqueue_output(bytes, (size_t)length, terminal);
+}
+
+static bool kitty_function_key(Terminal *terminal, VTermKey key, VTermModifier modifiers)
+{
+    static const char cursor[] = {
+        [VTERM_KEY_UP] = 'A', [VTERM_KEY_DOWN] = 'B', [VTERM_KEY_RIGHT] = 'C',
+        [VTERM_KEY_LEFT] = 'D', [VTERM_KEY_HOME] = 'H', [VTERM_KEY_END] = 'F'
+    };
+    static const unsigned short keypad[] = {
+        57399, 57400, 57401, 57402, 57403, 57404, 57405, 57406, 57407, 57408,
+        57411, 57413, 57416, 57412, 57409, 57410, 57414, 57415
+    };
+
+    if (key == VTERM_KEY_ESCAPE)
+        kitty_key_code(terminal, 27, 'u', modifiers);
+    else if (key >= VTERM_KEY_KP_0 && key <= VTERM_KEY_KP_EQUAL)
+        kitty_key_code(terminal, keypad[key - VTERM_KEY_KP_0], 'u', modifiers);
+    else if (key < sizeof(cursor) && cursor[key])
+        kitty_key_code(terminal, 1, cursor[key], modifiers);
+    else if (key >= VTERM_KEY_FUNCTION(1) && key <= VTERM_KEY_FUNCTION(4))
+        kitty_key_code(terminal, 10 + key - VTERM_KEY_FUNCTION_0, '~', modifiers);
+    else if (key == VTERM_KEY_ENTER || key == VTERM_KEY_TAB || key == VTERM_KEY_BACKSPACE) {
+        static const char legacy[] = {
+            [VTERM_KEY_ENTER] = '\r', [VTERM_KEY_TAB] = '\t', [VTERM_KEY_BACKSPACE] = '\x7f'
+        };
+
+        if (modifiers)
+            kitty_key_code(terminal, (unsigned char)legacy[key], 'u', modifiers);
+        else
+            enqueue_output(&legacy[key], 1, terminal);
+    } else {
+        return false;
+    }
+    return true;
 }
 
 bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers)
 {
     if (!terminal->vterm || terminal->output_overflow || key <= VTERM_KEY_NONE || key >= VTERM_KEY_MAX)
         return false;
-    if (use_vt52(terminal) && !modifiers && key >= VTERM_KEY_UP && key <= VTERM_KEY_RIGHT) {
+    if (terminal_uses_vt52(terminal) && !modifiers && key >= VTERM_KEY_UP && key <= VTERM_KEY_RIGHT) {
         static const char arrows[] = {
             [VTERM_KEY_UP - VTERM_KEY_UP] = 'A', [VTERM_KEY_DOWN - VTERM_KEY_UP] = 'B',
             [VTERM_KEY_RIGHT - VTERM_KEY_UP] = 'C', [VTERM_KEY_LEFT - VTERM_KEY_UP] = 'D'
         };
         const char sequence[] = {'\x1b', arrows[key - VTERM_KEY_UP]};
         enqueue_output(sequence, sizeof(sequence), terminal);
-    } else {
+    } else if (!terminal_kitty_keyboard(terminal) ||
+               !kitty_function_key(terminal, key, modifiers & VTERM_ALL_MODS_MASK)) {
         vterm_keyboard_key(terminal->vterm, key, modifiers & VTERM_ALL_MODS_MASK);
     }
     return !terminal->output_overflow;
@@ -687,7 +825,13 @@ bool terminal_unichar(Terminal *terminal, uint32_t codepoint, VTermModifier modi
     if (!terminal->vterm || terminal->output_overflow || codepoint > 0x10ffff ||
         (codepoint >= 0xd800 && codepoint <= 0xdfff))
         return false;
-    vterm_keyboard_unichar(terminal->vterm, codepoint, modifiers & VTERM_ALL_MODS_MASK);
+    modifiers &= VTERM_ALL_MODS_MASK;
+    if (terminal_kitty_keyboard(terminal) &&
+        (codepoint == 27 || (codepoint >= ' ' && codepoint != 0x7f &&
+                             (modifiers & (VTERM_MOD_ALT | VTERM_MOD_CTRL)))))
+        kitty_key_code(terminal, codepoint, 'u', modifiers);
+    else
+        vterm_keyboard_unichar(terminal->vterm, codepoint, modifiers);
     return !terminal->output_overflow;
 }
 

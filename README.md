@@ -23,6 +23,27 @@ selected settings when you switch windows.
   in both encodings. For ambiguous output or programs that mix encodings,
   choose the desired encoding for that window.
 
+## Kitty keyboard protocol
+
+ANSI sessions support the [kitty keyboard protocol's disambiguation flag](https://sw.kovidgoyal.net/kitty/keyboard-protocol/#progressive-enhancement).
+A program can query with `CSI ? u`, push flag 1 with `CSI > 1 u`, and pop it
+with `CSI < u` when done. `CSI = flags ; mode u` changes the current flags.
+Each session has independent stacks for the main and alternate screens.
+An ANSI session starts with the legacy key encoding. Atari VT52 uses its
+existing keyboard behavior, including in Auto when running EmuCON.
+
+The disambiguation flag distinguishes keys such as Ctrl+I and Tab and
+reports modified keys delivered by AES. The query returns the supported
+active flag. Repeat/release events, alternate key codes and associated text
+are outside this subset.
+
+ANSI sessions send F11 and F12 for Atari Help and Undo, including when
+the kitty protocol is disabled. The pinned pt/OS build maps PC F11 and
+F12 to Help and Undo on PS/2, USB HID and virtio-input keyboards. Page Up
+and Page Down produce keypad `(` and `)`. The QEMU smoke test checks these
+mappings and distinguishes Shift+F11/F12 from Shift+F4/F5 on ARM, m68k
+and x32.
+
 ## Build and stage
 
 CI builds on Ubuntu 24.04 amd64 with the
@@ -70,8 +91,9 @@ files for each target. The host tests run without the target SDK.
 ## Terminal engine
 
 The build fetches the [upstream libvterm 0.3.3 source archive](https://www.leonerd.org.uk/code/libvterm/),
-verifies its SHA-256, and applies the bounds patch in `vendor/`. The patch
-limits parser arguments and combining cells and validates UTF-8 scalar values.
+verifies its SHA-256, and applies the patch in `vendor/`. It limits parser
+arguments and combining cells, validates UTF-8 scalar values, and routes the
+kitty keyboard requests to the terminal model.
 The release archive includes the generated character tables. The same C sources
 are compiled directly for the host and for each pTOS ABI. Set
 `LIBVTERM_ARCHIVE` to an already downloaded archive for an offline build. The
@@ -179,7 +201,9 @@ real PTY pair it checks glyph and color pixels in the AES back buffer,
 master-to-slave keyboard
 bytes and cursor replies, and final output after hangup. It also launches
 the staged `PTTERM.PRG` with its resource, verifies a cursor query and reply
-through its PTY, and checks that an AES close message exits successfully. The boot disk holds the platform runtime
+through its PTY, and checks that an AES close message exits successfully.
+QEMU injects real keystrokes to verify the bytes sent before and after the
+program restores legacy encoding. The boot disk holds the platform runtime
 in `GEMSYS`. CI uploads `build/qemu/serial.log`.
 The probe also launches a console program through `shel_write` and `TOSRUN`
 on a cold start, in an existing idle window, and while a session is still

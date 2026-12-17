@@ -354,9 +354,9 @@ static void test_session_modes(void)
     feed(atari, "\\\x1bZ");
     CHECK(!strcmp(terminal_title(atari), "Atari"));
     CHECK(terminal_key(atari, VTERM_KEY_RIGHT, VTERM_MOD_NONE));
-    CHECK(terminal_atari_key(atari, 0x82));
+    CHECK(terminal_atari_key(atari, 0x82, VTERM_MOD_NONE));
     CHECK(terminal_output(atari, &output) == 6 && !memcmp(output, "\x1b/Z\x1b" "C\x82", 6));
-    CHECK(terminal_atari_key(ansi, 0x82));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
     CHECK(terminal_output(ansi, &output) == 2 && !memcmp(output, "\xc3\xa9", 2));
 
     terminal_set_mode(atari, TERMINAL_MODE_ANSI);
@@ -384,6 +384,102 @@ static void test_session_modes(void)
     terminal_destroy(atari);
 }
 
+static void expect_keyboard_output(Terminal *terminal, const char *expected)
+{
+    size_t remaining = strlen(expected);
+    const char *bytes;
+
+    while (remaining) {
+        size_t length = terminal_output(terminal, &bytes);
+
+        if (!length || length > remaining || memcmp(bytes, expected, length)) {
+            fprintf(stderr, "Expected %zu bytes:", remaining);
+            for (size_t i = 0; i < remaining; ++i)
+                fprintf(stderr, " %02x", (unsigned)(unsigned char)expected[i]);
+            fprintf(stderr, "\nReceived %zu bytes:", length);
+            for (size_t i = 0; i < length; ++i)
+                fprintf(stderr, " %02x", (unsigned)(unsigned char)bytes[i]);
+            fputc('\n', stderr);
+            CHECK(false);
+        }
+        terminal_output_consume(terminal, length);
+        expected += length;
+        remaining -= length;
+    }
+    CHECK(terminal_output(terminal, &bytes) == 0);
+}
+
+static void test_kitty_keyboard(void)
+{
+    Terminal *ansi = terminal_create(4, 20, NULL, NULL);
+    Terminal *other = terminal_create(4, 20, NULL, NULL);
+
+    CHECK(ansi && other);
+    feed(ansi, "\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u");
+    feed(ansi, "\x1b[>");
+    feed(ansi, "31u\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?1u");
+    CHECK(terminal_key(ansi, VTERM_KEY_ESCAPE, VTERM_MOD_NONE));
+    CHECK(terminal_unichar(ansi, 'i', VTERM_MOD_CTRL));
+    CHECK(terminal_key(ansi, VTERM_KEY_TAB, VTERM_MOD_NONE));
+    CHECK(terminal_unichar(ansi, '[', VTERM_MOD_ALT | VTERM_MOD_SHIFT));
+    CHECK(terminal_key(ansi, VTERM_KEY_TAB, VTERM_MOD_CTRL));
+    CHECK(terminal_key(ansi, VTERM_KEY_ENTER, VTERM_MOD_SHIFT));
+    CHECK(terminal_key(ansi, VTERM_KEY_BACKSPACE, VTERM_MOD_CTRL));
+    CHECK(terminal_key(ansi, VTERM_KEY_KP_ENTER, VTERM_MOD_NONE));
+    CHECK(terminal_unichar(ansi, 0x00e9, VTERM_MOD_CTRL | VTERM_MOD_SHIFT));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
+    expect_keyboard_output(ansi, "\x1b[27u\x1b[105;5u\t\x1b[91;4u\x1b[9;5u\x1b[13;2u"
+                                 "\x1b[127;5u\x1b[57414u\x1b[233;6u\xc3\xa9");
+    CHECK(terminal_set_encoding(ansi, TERMINAL_ENCODING_ATARI_ST));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_CTRL));
+    CHECK(terminal_atari_key(ansi, 0x82, VTERM_MOD_NONE));
+    CHECK(terminal_atari_key(ansi, 27, VTERM_MOD_NONE));
+    expect_keyboard_output(ansi, "\x1b[233;5u\x82\x1b[27u");
+
+    /* Other sessions and the alternate screen start independently. */
+    feed(other, "\x1b[?u");
+    CHECK(terminal_key(other, VTERM_KEY_ESCAPE, VTERM_MOD_NONE));
+    expect_keyboard_output(other, "\x1b[?0u\x1b");
+    feed(ansi, "\x1b[?1049h\x1b[?u\x1b[=1;2u\x1b[?u\x1b[=1;3u\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u\x1b[?1u\x1b[?0u");
+    feed(ansi, "\x1b[?1049l\x1b[?u\x1b[>0u\x1b[?u\x1b[<u\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?1u\x1b[?0u\x1b[?1u");
+    feed(ansi, "\x1b[<99u\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u");
+
+    /* As in kitty, leaving either screen preserves its stack until a pop or reset. */
+    feed(ansi, "\x1b[?1049h\x1b[>1u\x1b[?1049l\x1b[?u"
+               "\x1b[?1049h\x1b[?u\x1b[<u\x1b[?u\x1b[?1049l\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u\x1b[?1u\x1b[?0u\x1b[?0u");
+
+    /* A full stack evicts the oldest entry, and invalid requests do not opt in. */
+    feed(ansi, "\x1b[>1u");
+    for (int i = 0; i < 16; ++i)
+        feed(ansi, "\x1b[>0u");
+    feed(ansi, "\x1b[<15u\x1b[=1;4u\x1b[>1:2u\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u");
+    feed(ansi, "\x1b[>1u\x1b[?1049h\x1b[>1u\x1b" "c\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u");
+    feed(ansi, "\x1b[?1049h\x1b[?u\x1b[?1049l");
+    expect_keyboard_output(ansi, "\x1b[?0u");
+    feed(ansi, "\x1b[>1u");
+    terminal_begin_input(ansi, false);
+    feed(ansi, "\x1b[?u");
+    expect_keyboard_output(ansi, "\x1b[?0u");
+
+    terminal_begin_input(other, true);
+    feed(other, "\x1b[>1u\x1b[?u");
+    CHECK(terminal_key(other, VTERM_KEY_UP, VTERM_MOD_NONE));
+    expect_keyboard_output(other, "\x1b" "A");
+    terminal_set_mode(other, TERMINAL_MODE_ANSI);
+    feed(other, "\x1b[>1u\x1b[?u");
+    expect_keyboard_output(other, "\x1b[?1u");
+    terminal_destroy(ansi);
+    terminal_destroy(other);
+}
+
 int main(void)
 {
     CHECK(!terminal_create(1, 1, NULL, NULL));
@@ -393,6 +489,7 @@ int main(void)
     test_output();
     test_vt52();
     test_session_modes();
+    test_kitty_keyboard();
     puts("terminal model tests passed");
     return EXIT_SUCCESS;
 }

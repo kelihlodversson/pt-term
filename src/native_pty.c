@@ -10,6 +10,7 @@
 #include "native_pty.h"
 
 enum { IO_CHUNK = 1024 };
+enum { ATARI_SCAN_UNDO = 0x61, ATARI_SCAN_HELP = 0x62 };
 
 struct NativePty {
     AesLoop *loop;
@@ -234,7 +235,7 @@ void native_pty_key(NativePty *pty, uint8_t character)
     if (!native_pty_active(pty) || pty->draining)
         return;
 
-    if (!terminal_atari_key(pty->terminal, character)) {
+    if (!terminal_atari_key(pty->terminal, character, VTERM_MOD_NONE)) {
         finish(pty, EGENRL);
         return;
     }
@@ -251,4 +252,146 @@ void native_pty_arrow(NativePty *pty, VTermKey key)
         return;
     }
     update_interests(pty);
+}
+
+/* CUIS_KEYMAP_LOOKUP, the same scalar lookup EmuDesk uses for shortcuts.
+ * AES supplies the scan code but may suppress the text for Alt combinations
+ * or replace it with a control byte. Tables 0 and 1 map the base and
+ * shifted key respectively. */
+static long lookup_key(unsigned scan, bool shifted)
+{
+    enum { KEYMAP_LOOKUP = 71 };
+
+#if defined(__arm__)
+    const uint64_t arguments[6] = {scan, shifted};
+    register uint32_t selector __asm__("r0") = KEYMAP_LOOKUP;
+    register const uint64_t *params __asm__("r1") = arguments;
+    __asm__ volatile ("svc 23" : "+r"(selector) : "r"(params) : "memory", "cc");
+    return (int32_t)selector;
+#elif defined(__m68k__)
+    const uint64_t arguments[6] = {scan, shifted};
+    register uint32_t selector __asm__("d0") = 0x43554953; /* CUIS */
+    register uint32_t function __asm__("d1") = KEYMAP_LOOKUP;
+    register const uint64_t *params __asm__("d2") = arguments;
+    __asm__ volatile ("trap #2" : "+d"(selector) : "d"(function), "d"(params) : "memory", "cc");
+    return (int32_t)selector;
+#elif defined(__x86_64__) && defined(__ILP32__)
+    register uint64_t selector __asm__("rax") = (UINT64_C(0x103) << 32) | KEYMAP_LOOKUP;
+    register uint64_t code __asm__("rdi") = scan;
+    register uint64_t table __asm__("rsi") = shifted;
+    __asm__ volatile ("syscall" : "+a"(selector) : "r"(code), "r"(table) : "rcx", "r11", "memory", "cc");
+    return (int32_t)selector;
+#else
+    (void)scan;
+    (void)shifted;
+    return EINVFN;
+#endif
+}
+
+static VTermKey atari_arrow(unsigned scan)
+{
+    switch (scan) {
+    case 0x48: return VTERM_KEY_UP;
+    case 0x4b: return VTERM_KEY_LEFT;
+    case 0x4d: return VTERM_KEY_RIGHT;
+    case 0x50: return VTERM_KEY_DOWN;
+    default: return VTERM_KEY_NONE;
+    }
+}
+
+static VTermKey atari_function_key(unsigned scan, VTermModifier *modifiers)
+{
+    static const VTermKey keys[] = {
+        [0x01] = VTERM_KEY_ESCAPE, [0x0e] = VTERM_KEY_BACKSPACE, [0x0f] = VTERM_KEY_TAB,
+        [0x1c] = VTERM_KEY_ENTER, [0x47] = VTERM_KEY_HOME, [0x49] = VTERM_KEY_PAGEUP,
+        [0x4a] = VTERM_KEY_KP_MINUS, [0x4e] = VTERM_KEY_KP_PLUS,
+        [0x4f] = VTERM_KEY_END, [0x51] = VTERM_KEY_PAGEDOWN, [0x52] = VTERM_KEY_INS,
+        [0x53] = VTERM_KEY_DEL, [ATARI_SCAN_UNDO] = VTERM_KEY_FUNCTION(12),
+        [ATARI_SCAN_HELP] = VTERM_KEY_FUNCTION(11),
+        [0x65] = VTERM_KEY_KP_DIVIDE, [0x66] = VTERM_KEY_KP_MULT,
+        [0x67] = VTERM_KEY_KP_7, [0x68] = VTERM_KEY_KP_8, [0x69] = VTERM_KEY_KP_9,
+        [0x6a] = VTERM_KEY_KP_4, [0x6b] = VTERM_KEY_KP_5, [0x6c] = VTERM_KEY_KP_6,
+        [0x6d] = VTERM_KEY_KP_1, [0x6e] = VTERM_KEY_KP_2, [0x6f] = VTERM_KEY_KP_3,
+        [0x70] = VTERM_KEY_KP_0, [0x71] = VTERM_KEY_KP_PERIOD, [0x72] = VTERM_KEY_KP_ENTER,
+        [0x73] = VTERM_KEY_LEFT, [0x74] = VTERM_KEY_RIGHT, [0x77] = VTERM_KEY_HOME
+    };
+    VTermKey arrow = atari_arrow(scan);
+
+    if (arrow != VTERM_KEY_NONE)
+        return arrow;
+    if (scan >= 0x3b && scan <= 0x44)
+        return VTERM_KEY_FUNCTION(scan - 0x3b + 1);
+    /* IKBD uses distinct scan codes for Shift+F1 through Shift+F10 and
+     * for Ctrl+Left, Ctrl+Right and Ctrl+Home. */
+    if (scan >= 0x54 && scan <= 0x5d) {
+        *modifiers |= VTERM_MOD_SHIFT;
+        return VTERM_KEY_FUNCTION(scan - 0x54 + 1);
+    }
+    if (scan == 0x73 || scan == 0x74 || scan == 0x77)
+        *modifiers |= VTERM_MOD_CTRL;
+    return scan < sizeof(keys) / sizeof(*keys) ? keys[scan] : VTERM_KEY_NONE;
+}
+
+void native_pty_aes_key(NativePty *pty, uint16_t key, uint16_t state)
+{
+    uint8_t byte = (uint8_t)key;
+    unsigned scan = key >> 8;
+
+    if (!native_pty_active(pty) || pty->draining)
+        return;
+    bool help_or_undo = scan == ATARI_SCAN_HELP || scan == ATARI_SCAN_UNDO;
+    if (!terminal_kitty_keyboard(pty->terminal) &&
+        (!help_or_undo || terminal_uses_vt52(pty->terminal))) {
+        uint8_t upper = byte & ~0x20;
+        VTermKey arrow = atari_arrow(scan);
+
+        if ((state & K_CTRL) && upper >= 'A' && upper <= 'Z')
+            byte &= 0x1f;
+        if (byte)
+            native_pty_key(pty, byte);
+        else if (arrow != VTERM_KEY_NONE)
+            native_pty_arrow(pty, arrow);
+        return;
+    }
+
+    VTermModifier modifiers = VTERM_MOD_NONE;
+    if (state & (K_LSHIFT | K_RSHIFT))
+        modifiers |= VTERM_MOD_SHIFT;
+    if (state & K_CTRL)
+        modifiers |= VTERM_MOD_CTRL;
+    if (state & K_ALT)
+        modifiers |= VTERM_MOD_ALT;
+
+    /* IKBD offsets the numeric row's scan codes for Alt combinations. */
+    if (scan >= 0x78 && scan <= 0x83) {
+        scan -= 0x76;
+        modifiers |= VTERM_MOD_ALT;
+    }
+    VTermKey function = atari_function_key(scan, &modifiers);
+    VTermModifier control = modifiers & (VTERM_MOD_ALT | VTERM_MOD_CTRL);
+    bool has_text = byte >= ' ' && byte != 0x7f;
+    bool keypad_text = function >= VTERM_KEY_KP_0 && function <= VTERM_KEY_KP_EQUAL &&
+                       has_text && !control;
+    bool ok;
+    if (function != VTERM_KEY_NONE && !keypad_text) {
+        ok = terminal_key(pty->terminal, function, modifiers);
+    } else {
+        long base = scan && control ? lookup_key(scan, false) : 0;
+        /* An alternate key table can turn Alt into a text-producing key,
+         * for example Alt+Q into '@'. Keep the text in that case. */
+        if (control == VTERM_MOD_ALT && has_text && byte != base &&
+            byte != lookup_key(scan, modifiers & VTERM_MOD_SHIFT))
+            base = 0;
+        if (base >= ' ' && base <= UINT8_MAX && base != 0x7f)
+            ok = terminal_atari_key(pty->terminal, (uint8_t)base, modifiers);
+        else if (byte)
+            ok = terminal_atari_key(pty->terminal, byte, VTERM_MOD_NONE);
+        else
+            return;
+    }
+
+    if (ok)
+        update_interests(pty);
+    else
+        finish(pty, EGENRL);
 }

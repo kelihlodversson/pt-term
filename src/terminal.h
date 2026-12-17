@@ -26,6 +26,7 @@ bool terminal_resize(Terminal *terminal, int rows, int cols);
 bool terminal_feed(Terminal *terminal, const char *bytes, size_t length);
 TerminalMode terminal_mode(const Terminal *terminal);
 void terminal_set_mode(Terminal *terminal, TerminalMode mode);
+bool terminal_uses_vt52(const Terminal *terminal);
 TerminalEncoding terminal_encoding(const Terminal *terminal);
 bool terminal_set_encoding(Terminal *terminal, TerminalEncoding encoding);
 /* Start fresh detection while retaining the window's explicit choices. */
@@ -34,7 +35,8 @@ bool terminal_end_input(Terminal *terminal);
 /* Consume a prefix while there is room for replies. A zero-byte success
  * means the caller must drain the output queue before retrying. */
 bool terminal_feed_ready(Terminal *terminal, const char *bytes, size_t length, size_t *consumed);
-bool terminal_atari_key(Terminal *terminal, uint8_t byte);
+bool terminal_kitty_keyboard(const Terminal *terminal);
+bool terminal_atari_key(Terminal *terminal, uint8_t byte, VTermModifier modifiers);
 bool terminal_key(Terminal *terminal, VTermKey key, VTermModifier modifiers);
 bool terminal_unichar(Terminal *terminal, uint32_t codepoint, VTermModifier modifiers);
 

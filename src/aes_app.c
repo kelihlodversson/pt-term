@@ -432,26 +432,11 @@ static void app_event(uint32_t events, const struct EVNT_MULTI_OUTPUT *output,
         return;
     if (!app->show_about) {
         if (events & MU_KEYBD) {
-            uint8_t key = (uint8_t)output->key;
-            uint8_t upper = key & ~0x20;
-            if ((output->modifiers & K_CTRL) && upper >= 'A' && upper <= 'Z')
-                key &= 0x1f;
             AesSession *session = top_session(app);
             if (!session)
                 return;
             app->current = session;
-            if (key) {
-                native_pty_key(session->pty, key);
-            } else {
-                enum { SCAN_UP = 0x48, SCAN_LEFT = 0x4b, SCAN_RIGHT = 0x4d, SCAN_DOWN = 0x50 };
-                static const VTermKey arrows[] = {
-                    [SCAN_UP] = VTERM_KEY_UP, [SCAN_LEFT] = VTERM_KEY_LEFT,
-                    [SCAN_RIGHT] = VTERM_KEY_RIGHT, [SCAN_DOWN] = VTERM_KEY_DOWN
-                };
-                unsigned scan = (uint16_t)output->key >> 8;
-                if (scan <= SCAN_DOWN && arrows[scan] != VTERM_KEY_NONE)
-                    native_pty_arrow(session->pty, arrows[scan]);
-            }
+            native_pty_aes_key(session->pty, output->key, output->modifiers);
         }
         return;
     }
